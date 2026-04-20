@@ -53,6 +53,7 @@ import {
 import {
   createAbortPromise,
   createAbortSignalWithTimeout,
+  UpstreamRequestAbortedError,
   toUpstreamRequestAbortedError,
 } from "../shared/abort-signal"
 import { sanitizeOpenAiChatToolCallIntegrity } from "../shared/openai-tool-call-integrity"
@@ -413,6 +414,8 @@ interface OpenaiCompatConfigFile {
 @Injectable()
 export class OpenaiCompatService implements OnModuleInit {
   private readonly logger = new Logger(OpenaiCompatService.name)
+  private readonly STREAM_TRANSIENT_RETRY_COUNT = 3
+  private readonly STREAM_TRANSIENT_RETRY_BASE_DELAY_MS = 1_000
 
   /** All loaded accounts (round-robin pool) */
   private accounts: OpenaiCompatAccount[] = []
@@ -741,9 +744,12 @@ export class OpenaiCompatService implements OnModuleInit {
     account: OpenaiCompatAccount,
     statusCode: number,
     message: string,
-    model?: string
+    model?: string,
+    suppressTemporaryState: boolean = false
   ): BackendApiError {
-    this.markAccountTemporaryFailure(account, statusCode, model)
+    if (!suppressTemporaryState) {
+      this.markAccountTemporaryFailure(account, statusCode, model)
+    }
     return new BackendApiError(message, {
       backend: "openai-compat",
       statusCode,
@@ -775,7 +781,7 @@ export class OpenaiCompatService implements OnModuleInit {
   private getStreamIdleTimeoutMs(): number {
     return this.parsePositiveTimeoutMs(
       "OPENAI_COMPAT_STREAM_IDLE_TIMEOUT_MS",
-      60_000
+      120_000
     )
   }
 
@@ -1842,6 +1848,118 @@ export class OpenaiCompatService implements OnModuleInit {
     return false
   }
 
+  private shouldRetryStreamBootstrapError(error: unknown): boolean {
+    if (error instanceof BackendAccountPoolUnavailableError) return false
+    if (error instanceof BackendApiError && error.permanent) return false
+
+    const status = this.getBackendErrorStatus(error)
+    const message =
+      error instanceof Error ? error.message.toLowerCase() : String(error)
+
+    if ([500, 502, 503, 504].includes(status)) return true
+    return /eof|timed out waiting for .*sse chunk|timed out waiting for upstream response headers|stream timed out/.test(
+      message
+    )
+  }
+
+  private clearRetryCooldownState(
+    account: OpenaiCompatAccount,
+    model?: string
+  ): void {
+    if (isAccountDisabled(account)) return
+    account.cooldownUntil = 0
+    if (model) {
+      account.modelStates.delete(model)
+    }
+    this.persistAccountStates()
+  }
+
+  private async waitForStreamRetryDelay(
+    delayMs: number,
+    abortSignal?: AbortSignal
+  ): Promise<void> {
+    if (delayMs <= 0) return
+    if (abortSignal?.aborted) {
+      throw new UpstreamRequestAbortedError("OpenAI-compatible stream aborted")
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        cleanup()
+        resolve()
+      }, delayMs)
+
+      const onAbort = () => {
+        cleanup()
+        reject(new UpstreamRequestAbortedError("OpenAI-compatible stream aborted"))
+      }
+
+      const cleanup = () => {
+        clearTimeout(timer)
+        abortSignal?.removeEventListener("abort", onAbort)
+      }
+
+      abortSignal?.addEventListener("abort", onAbort, { once: true })
+    })
+  }
+
+  private async *executeStreamWithTransientRetries(
+    label: string,
+    model: string,
+    account: OpenaiCompatAccount,
+    abortSignal: AbortSignal | undefined,
+    generatorFactory: (
+      suppressTemporaryState: boolean
+    ) => AsyncGenerator<string, void, unknown>
+  ): AsyncGenerator<string, void, unknown> {
+    for (
+      let retryIndex = 0;
+      retryIndex <= this.STREAM_TRANSIENT_RETRY_COUNT;
+      retryIndex += 1
+    ) {
+      const suppressTemporaryState =
+        retryIndex < this.STREAM_TRANSIENT_RETRY_COUNT
+      let emittedAnyEvent = false
+
+      try {
+        for await (const event of generatorFactory(suppressTemporaryState)) {
+          emittedAnyEvent = true
+          yield event
+        }
+        return
+      } catch (error) {
+        const abortedError = toUpstreamRequestAbortedError(
+          error,
+          abortSignal,
+          "OpenAI-compatible stream aborted"
+        )
+        if (abortedError) {
+          throw abortedError
+        }
+
+        const shouldRetry =
+          !emittedAnyEvent &&
+          retryIndex < this.STREAM_TRANSIENT_RETRY_COUNT &&
+          this.shouldRetryStreamBootstrapError(error)
+
+        if (!shouldRetry) {
+          throw error
+        }
+
+        this.clearRetryCooldownState(account, model)
+        const delayMs =
+          this.STREAM_TRANSIENT_RETRY_BASE_DELAY_MS * (retryIndex + 1)
+        const preview =
+          error instanceof Error ? error.message.slice(0, 160) : String(error)
+
+        this.logger.warn(
+          `[OpenAI-Compat] ${label} failed before first event for ${model}; retrying in ${delayMs}ms (attempt ${retryIndex + 2}/${this.STREAM_TRANSIENT_RETRY_COUNT + 1}). error=${preview}`
+        )
+        await this.waitForStreamRetryDelay(delayMs, abortSignal)
+      }
+    }
+  }
+
   // ── Headers ──────────────────────────────────────────────────────────
 
   private buildHeadersForAccount(
@@ -2100,11 +2218,19 @@ export class OpenaiCompatService implements OnModuleInit {
     if (endpoint === "responses") {
       let emittedResponsesEvents = false
       try {
-        for await (const event of this.sendClaudeMessageStreamViaResponses(
-          dto,
+        for await (const event of this.executeStreamWithTransientRetries(
+          "Responses API stream",
+          dto.model,
           account,
-          this.responsesApiMode !== "always",
-          abortSignal
+          abortSignal,
+          (suppressTemporaryState) =>
+            this.sendClaudeMessageStreamViaResponses(
+              dto,
+              account,
+              this.responsesApiMode !== "always",
+              abortSignal,
+              suppressTemporaryState
+            )
         )) {
           emittedResponsesEvents = true
           yield event
@@ -2135,11 +2261,19 @@ export class OpenaiCompatService implements OnModuleInit {
     // Try Chat Completions with fallback
     let emittedChatEvents = false
     try {
-      for await (const event of this.sendClaudeMessageStreamViaChatCompletions(
-        dto,
+      for await (const event of this.executeStreamWithTransientRetries(
+        "Chat Completions stream",
+        dto.model,
         account,
-        endpoint !== "responses",
-        abortSignal
+        abortSignal,
+        (suppressTemporaryState) =>
+          this.sendClaudeMessageStreamViaChatCompletions(
+            dto,
+            account,
+            endpoint !== "responses",
+            abortSignal,
+            suppressTemporaryState
+          )
       )) {
         emittedChatEvents = true
         yield event
@@ -2186,7 +2320,8 @@ export class OpenaiCompatService implements OnModuleInit {
     dto: CreateMessageDto,
     account: OpenaiCompatAccount = this.nextAccount(dto.model),
     suppressCooldownForResponsesFallback: boolean = false,
-    abortSignal?: AbortSignal
+    abortSignal?: AbortSignal,
+    suppressTemporaryState: boolean = false
   ): AsyncGenerator<string, void, unknown> {
     const requestStartedAt = Date.now()
     const request = this.translateRequest(dto, true)
@@ -2232,7 +2367,8 @@ export class OpenaiCompatService implements OnModuleInit {
         account,
         504,
         error instanceof Error ? error.message : String(error),
-        request.model
+        request.model,
+        suppressTemporaryState
       )
     }
 
@@ -2247,12 +2383,13 @@ export class OpenaiCompatService implements OnModuleInit {
         errorBody,
         request.model,
         response.headers.get("retry-after") || undefined,
-        suppressCooldownForResponsesFallback &&
-          this.shouldFallbackToResponsesApi(
-            response.status,
-            errorBody,
-            request.model
-          )
+        suppressTemporaryState ||
+          (suppressCooldownForResponsesFallback &&
+            this.shouldFallbackToResponsesApi(
+              response.status,
+              errorBody,
+              request.model
+            ))
       )
     }
 
@@ -2261,7 +2398,8 @@ export class OpenaiCompatService implements OnModuleInit {
         account,
         502,
         "OpenAI-compatible response has no body",
-        request.model
+        request.model,
+        suppressTemporaryState
       )
     }
 
@@ -2277,7 +2415,8 @@ export class OpenaiCompatService implements OnModuleInit {
         account,
         503,
         "OpenAI-compatible API returned HTML page. API may be blocked by anti-bot protection.",
-        request.model
+        request.model,
+        suppressTemporaryState
       )
     }
 
@@ -2367,7 +2506,8 @@ export class OpenaiCompatService implements OnModuleInit {
         account,
         504,
         error instanceof Error ? error.message : String(error),
-        request.model
+        request.model,
+        suppressTemporaryState
       )
     } finally {
       reader.releaseLock()
@@ -2881,7 +3021,8 @@ export class OpenaiCompatService implements OnModuleInit {
     dto: CreateMessageDto,
     account: OpenaiCompatAccount = this.nextAccount(dto.model),
     suppressCooldownForChatFallback: boolean = false,
-    abortSignal?: AbortSignal
+    abortSignal?: AbortSignal,
+    suppressTemporaryState: boolean = false
   ): AsyncGenerator<string, void, unknown> {
     const requestStartedAt = Date.now()
     const modelName = dto.model
@@ -2935,7 +3076,8 @@ export class OpenaiCompatService implements OnModuleInit {
         account,
         504,
         error instanceof Error ? error.message : String(error),
-        modelName
+        modelName,
+        suppressTemporaryState
       )
     }
 
@@ -2950,7 +3092,7 @@ export class OpenaiCompatService implements OnModuleInit {
         errorBody,
         modelName,
         response.headers.get("retry-after") || undefined,
-        suppressCooldownForChatFallback
+        suppressTemporaryState || suppressCooldownForChatFallback
       )
     }
 
@@ -2959,7 +3101,8 @@ export class OpenaiCompatService implements OnModuleInit {
         account,
         502,
         "OpenAI-compatible Responses API response has no body",
-        modelName
+        modelName,
+        suppressTemporaryState
       )
     }
 
@@ -2974,7 +3117,8 @@ export class OpenaiCompatService implements OnModuleInit {
         account,
         503,
         "OpenAI-compatible API returned HTML page. API may be blocked by anti-bot protection.",
-        modelName
+        modelName,
+        suppressTemporaryState
       )
     }
 
@@ -3092,7 +3236,8 @@ export class OpenaiCompatService implements OnModuleInit {
         account,
         504,
         error instanceof Error ? error.message : String(error),
-        modelName
+        modelName,
+        suppressTemporaryState
       )
     } finally {
       reader.releaseLock()
