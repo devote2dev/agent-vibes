@@ -220,6 +220,7 @@ export interface SessionTopLevelAgentTurnState {
   readOnlyBatchCount: number
   hasMutatingToolCall: boolean
   forcedSynthesisAttempted: boolean
+  automaticRetryCount: number
   lastReadOnlyContinuationHistoryTokens?: number
   stalledReadOnlyContinuationCount: number
   continuationBudget: SessionTopLevelContinuationBudget
@@ -616,6 +617,7 @@ interface PersistedTopLevelAgentTurnState {
   readOnlyBatchCount: number
   hasMutatingToolCall: boolean
   forcedSynthesisAttempted: boolean
+  automaticRetryCount?: number
   lastReadOnlyContinuationHistoryTokens?: number
   stalledReadOnlyContinuationCount: number
   continuationBudget?: SessionTopLevelContinuationBudget
@@ -891,6 +893,7 @@ export class ChatSessionManager implements OnModuleInit, OnModuleDestroy {
       readOnlyBatchCount: 0,
       hasMutatingToolCall: false,
       forcedSynthesisAttempted: false,
+      automaticRetryCount: 0,
       stalledReadOnlyContinuationCount: 0,
       continuationBudget: {
         continuationCount: 0,
@@ -1126,6 +1129,8 @@ export class ChatSessionManager implements OnModuleInit, OnModuleDestroy {
         hasMutatingToolCall: session.topLevelAgentTurnState.hasMutatingToolCall,
         forcedSynthesisAttempted:
           session.topLevelAgentTurnState.forcedSynthesisAttempted,
+        automaticRetryCount:
+          session.topLevelAgentTurnState.automaticRetryCount,
         lastReadOnlyContinuationHistoryTokens:
           session.topLevelAgentTurnState.lastReadOnlyContinuationHistoryTokens,
         stalledReadOnlyContinuationCount:
@@ -1782,6 +1787,12 @@ export class ChatSessionManager implements OnModuleInit, OnModuleDestroy {
             persisted.topLevelAgentTurnState.hasMutatingToolCall === true,
           forcedSynthesisAttempted:
             persisted.topLevelAgentTurnState.forcedSynthesisAttempted === true,
+          automaticRetryCount:
+            typeof persisted.topLevelAgentTurnState.automaticRetryCount ===
+              "number" &&
+            persisted.topLevelAgentTurnState.automaticRetryCount >= 0
+              ? persisted.topLevelAgentTurnState.automaticRetryCount
+              : 0,
           lastReadOnlyContinuationHistoryTokens:
             typeof persisted.topLevelAgentTurnState
               .lastReadOnlyContinuationHistoryTokens === "number" &&

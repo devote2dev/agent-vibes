@@ -656,6 +656,7 @@ export class CursorConnectStreamService {
   private readonly TOP_LEVEL_AGENT_CONTINUATION_COMPLETION_THRESHOLD = 0.9
   private readonly TOP_LEVEL_AGENT_CONTINUATION_DIMINISHING_DELTA_TOKENS = 500
   private readonly TOP_LEVEL_AGENT_REPEAT_EDIT_FORCE_COUNT = 10
+  private readonly TURN_AUTO_RETRY_MAX_ATTEMPTS = 1
   private readonly TOP_LEVEL_AGENT_SUMMARY_MEMORY_LIMIT = 8
   private readonly TOOL_BATCH_SUMMARY_DETAILS_LIMIT = 6
   private readonly CLOUD_CODE_FORCED_SYNTHESIS_BLOCKED_TOOL_NAMES = new Set([
@@ -2810,6 +2811,76 @@ ${raw}
       requestedMaxOutputTokens: session.requestedMaxOutputTokens,
       requestedModelParameters: session.requestedModelParameters,
       mcpToolDefs: session.mcpToolDefs,
+    }
+  }
+
+  private shouldAutoRetryTurnFailure(error: unknown): boolean {
+    const errorMessage = error instanceof Error ? error.message : String(error)
+    if (!errorMessage) return false
+
+    return (
+      /premature close/i.test(errorMessage) ||
+      /\bEOF\b/i.test(errorMessage) ||
+      /\b(?:500|502|503|504)\b/.test(errorMessage) ||
+      /timed out waiting for the first SSE chunk/i.test(errorMessage) ||
+      /timed out while waiting for the next SSE chunk/i.test(errorMessage)
+    )
+  }
+
+  private consumeTurnAutoRetryAttempt(
+    session: ChatSession,
+    conversationId: string
+  ): boolean {
+    const state = this.getTopLevelAgentTurnState(session, conversationId)
+    if (state.automaticRetryCount >= this.TURN_AUTO_RETRY_MAX_ATTEMPTS) {
+      return false
+    }
+
+    state.automaticRetryCount += 1
+    this.sessionManager.markSessionDirty(conversationId)
+    return true
+  }
+
+  private async *maybeAutoRetryFailedTurn(
+    conversationId: string,
+    session: ChatSession,
+    error: unknown,
+    contextLabel: string,
+    streamId?: string
+  ): AsyncGenerator<Buffer, boolean> {
+    if (!this.shouldAutoRetryTurnFailure(error)) {
+      return false
+    }
+
+    const activeSession =
+      this.sessionManager.getSession(conversationId) || session
+    if (!this.consumeTurnAutoRetryAttempt(activeSession, conversationId)) {
+      this.logger.warn(
+        `[AutoRetry] Skipping ${contextLabel} retry for ${conversationId}: retry budget exhausted`
+      )
+      return false
+    }
+
+    const errorMessage = error instanceof Error ? error.message : String(error)
+    this.logger.warn(
+      `[AutoRetry] Retrying ${contextLabel} once for ${conversationId} after transient failure: ${errorMessage}`
+    )
+
+    try {
+      const retryParsed = this.buildRetryParsedRequestFromSession(activeSession)
+      yield* this.handleChatMessage(
+        conversationId,
+        retryParsed,
+        streamId,
+        true
+      )
+      return true
+    } catch (retryError) {
+      this.logger.error(
+        `[AutoRetry] ${contextLabel} retry failed for ${conversationId}`,
+        retryError
+      )
+      return false
     }
   }
 
@@ -11269,13 +11340,18 @@ ${raw}
 
   private resetTopLevelAgentTurnState(
     session: ChatSession,
-    conversationId: string
+    conversationId: string,
+    preserveAutomaticRetryCount = false
   ): void {
     // Investigation memory now lives in persistent context state rather than
     // per-turn top-level agent state.  Do not clear it here; let bounded
     // append/replace logic control retention so recent evidence can survive
     // across top-level turns within the same conversation.
+    const automaticRetryCount = preserveAutomaticRetryCount
+      ? session.topLevelAgentTurnState?.automaticRetryCount || 0
+      : 0
     session.topLevelAgentTurnState = this.createInitialTopLevelAgentTurnState()
+    session.topLevelAgentTurnState.automaticRetryCount = automaticRetryCount
     this.sessionManager.markSessionDirty(conversationId)
   }
 
@@ -11285,6 +11361,7 @@ ${raw}
       readOnlyBatchCount: 0,
       hasMutatingToolCall: false,
       forcedSynthesisAttempted: false,
+      automaticRetryCount: 0,
       stalledReadOnlyContinuationCount: 0,
       continuationBudget: {
         continuationCount: 0,
@@ -12914,11 +12991,16 @@ ${raw}
   private async *handleChatMessage(
     conversationId: string,
     parsed: ParsedCursorRequest,
-    streamId?: string
+    streamId?: string,
+    preserveAutomaticRetryCount = false
   ): AsyncGenerator<Buffer> {
     // Get or create session with the provided conversationId
     let session = this.sessionManager.getOrCreateSession(conversationId, parsed)
-    this.resetTopLevelAgentTurnState(session, conversationId)
+    this.resetTopLevelAgentTurnState(
+      session,
+      conversationId,
+      preserveAutomaticRetryCount
+    )
 
     // Map Cursor model name to backend model name
     const route = this.modelRouter.resolveModel(parsed.model)
@@ -13240,6 +13322,17 @@ ${raw}
         }
       }
 
+      const autoRetried = yield* this.maybeAutoRetryFailedTurn(
+        conversationId,
+        session,
+        error,
+        "initial backend request",
+        streamId
+      )
+      if (autoRetried) {
+        return
+      }
+
       // Instead of throwing (which causes Cursor to show generic "Internal Error"),
       // send a friendly error message as assistant text so the user sees what's wrong.
       const friendlyMessage = this.buildBackendErrorMessage(
@@ -13279,7 +13372,7 @@ ${raw}
    *
    * We send real-time UI updates and only complete the tool call on exit.
    */
-  private *emitPostToolContinuationError(
+  private async *emitPostToolContinuationError(
     conversationId: string,
     backend: BackendType,
     error: unknown,
@@ -13288,8 +13381,9 @@ ${raw}
       toolName: string
       cursorModel: string
       backendModel: string
-    }
-  ): Generator<Buffer> {
+    },
+    streamId?: string
+  ): AsyncGenerator<Buffer, boolean> {
     const errorMessage = error instanceof Error ? error.message : String(error)
     const summary =
       `Tool ${context.toolName} (${context.toolCallId}) completed, ` +
@@ -13321,11 +13415,24 @@ ${raw}
       return true
     }
 
+    const session = this.sessionManager.getSession(conversationId)
+    if (session) {
+      const autoRetried = yield* this.maybeAutoRetryFailedTurn(
+        conversationId,
+        session,
+        error,
+        `post-tool continuation (${context.toolName})`,
+        streamId
+      )
+      if (autoRetried) {
+        return true
+      }
+    }
+
     // Send checkpoint before turn_ended (required for rollback consistency).
     // Matches the pattern in handleChatMessage, emitAgentFinalTextResponse,
     // and handleToolResultContinuation to ensure all turn-ending paths
     // produce a valid conversationCheckpointUpdate.
-    const session = this.sessionManager.getSession(conversationId)
     if (session) {
       const turnId = this.generateTurnId(conversationId, session.turns.length)
       this.sessionManager.addTurn(conversationId, turnId)
@@ -13922,7 +14029,8 @@ ${raw}
             toolName: pendingToolCall.toolName,
             cursorModel: session.model,
             backendModel,
-          }
+          },
+          pendingToolCall.streamId
         )
         return
       }
@@ -15181,7 +15289,8 @@ ${raw}
           toolName: pendingToolCall.toolName,
           cursorModel: session.model,
           backendModel: this.modelRouter.resolveModel(session.model).model,
-        }
+        },
+        options.streamId
       )
       return
     }
