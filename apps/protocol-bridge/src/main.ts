@@ -227,9 +227,7 @@ async function bootstrap() {
   if (!isSea) {
     const config = new DocumentBuilder()
       .setTitle("Agent Vibes Proxy")
-      .setDescription(
-        "Unified Claude Code API Proxy with Antigravity and Gemini WebSearch"
-      )
+      .setDescription("Cursor protocol bridge for OpenAI-compatible GPT models")
       .setVersion("1.0")
       .addApiKey({ type: "apiKey", name: "x-api-key", in: "header" }, "api-key")
       .build()
@@ -285,9 +283,7 @@ async function bootstrap() {
   const ok = `${c.green}✓${c.reset}`
   const no = `${c.red}✗${c.reset}`
 
-  const googleStatus = modelRouter.isGoogleAvailable ? ok : no
   const openaiCompatStatus = modelRouter.isOpenaiCompatAvailable ? ok : no
-  const codexStatus = modelRouter.isCodexAvailable ? ok : no
 
   // Determine GPT routing target
   const responsesApiMode = (() => {
@@ -308,8 +304,6 @@ async function bootstrap() {
           ? " (Auto Fallback)"
           : ""
     gptRoute = `${c.green}OpenAI-Compat${c.reset}${c.dim}${modeHint}${c.reset}`
-  } else if (modelRouter.isCodexAvailable) {
-    gptRoute = `${c.green}Codex${c.reset}`
   }
 
   console.log(`
@@ -326,18 +320,14 @@ ${line(`${c.green}▸${c.reset} Mode      ${c.bold}${c.white}${isDebug ? "DEBUG 
 ${empty}
 ${sep}
 ${line(`${c.yellow}${c.bold}Backends${c.reset}`)}
-${line(`  ${googleStatus} Google Cloud Code    ${c.dim}(Gemini + Claude)${c.reset}`)}
 ${line(`  ${openaiCompatStatus} OpenAI-Compatible    ${c.dim}(GPT/O-series)${c.reset} ${responsesApiMode === "always" ? `${c.yellow}[Responses API]${c.reset}` : responsesApiMode === "never" ? `${c.dim}[Chat Completions]${c.reset}` : `${c.green}[Auto Fallback]${c.reset}`}`)}
-${modelRouter.isCodexAvailable ? line(`  ${codexStatus} Codex (OpenAI)       ${c.dim}(GPT/O-series reverse proxy)${c.reset}`) : line(`  ${c.dim}· Codex (OpenAI)       (covered by OpenAI-Compat)${c.reset}`)}
 ${empty}
 ${sep}
 ${line(`${c.yellow}${c.bold}Model Routing${c.reset}`)}
-${line(`  Gemini / Claude     ${c.dim}→${c.reset}  ${c.green}Google Cloud Code${c.reset}`)}
 ${line(`  GPT / O-series      ${c.dim}→${c.reset}  ${gptRoute}`)}
 ${empty}
 ${sep}
 ${line(`${c.orange}${c.bold}API Endpoints${c.reset}`)}
-${line(`  ${c.purple}POST${c.reset} /v1/messages ${c.dim}·· Anthropic Messages API${c.reset}`)}
 ${line(`  ${c.purple}GET ${c.reset} /v1/models   ${c.dim}·· List available models${c.reset}`)}
 ${line(`  ${c.purple}POST${c.reset} /agent.v1.*  ${c.dim}·· Cursor gRPC endpoints${c.reset}`)}
 ${line(`  ${c.purple}GET ${c.reset} /health      ${c.dim}·· Health check${c.reset}`)}

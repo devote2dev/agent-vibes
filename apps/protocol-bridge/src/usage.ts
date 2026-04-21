@@ -7,7 +7,7 @@ import {
 } from "@nestjs/common"
 import { PersistenceService } from "./persistence"
 
-export type UsageBackend = "codex" | "google" | "openai-compat" | "claude-api"
+export type UsageBackend = "codex" | "openai-compat"
 
 export type UsageTransport = string
 
@@ -193,9 +193,7 @@ export type BackendUsageRecord = {
 
 const BACKEND_LABELS: Record<UsageBackend, string> = {
   codex: "Codex",
-  google: "Antigravity",
   "openai-compat": "OpenAI-Compatible",
-  "claude-api": "Claude API",
 }
 
 const TRACKED_BACKENDS = Object.keys(BACKEND_LABELS) as UsageBackend[]
@@ -232,45 +230,9 @@ export class UsageStatsService implements OnModuleInit {
     })
   }
 
-  recordGoogleUsage(record: BackendUsageRecord): void {
-    this.recordUsage({
-      backend: "google",
-      transport: record.transport,
-      modelName: record.modelName,
-      accountKey: record.accountKey,
-      accountLabel: record.accountLabel,
-      inputTokens: record.inputTokens,
-      cachedInputTokens: record.cachedInputTokens,
-      cacheCreationInputTokens: record.cacheCreationInputTokens,
-      outputTokens: record.outputTokens,
-      webSearchRequests: record.webSearchRequests,
-      error429Count: record.error429Count,
-      error503Count: record.error503Count,
-      durationMs: record.durationMs,
-      recordedAt: record.recordedAt,
-    })
-  }
-
   recordOpenAiCompatUsage(record: BackendUsageRecord): void {
     this.recordUsage({
       backend: "openai-compat",
-      transport: record.transport,
-      modelName: record.modelName,
-      accountKey: record.accountKey,
-      accountLabel: record.accountLabel,
-      inputTokens: record.inputTokens,
-      cachedInputTokens: record.cachedInputTokens,
-      cacheCreationInputTokens: record.cacheCreationInputTokens,
-      outputTokens: record.outputTokens,
-      webSearchRequests: record.webSearchRequests,
-      durationMs: record.durationMs,
-      recordedAt: record.recordedAt,
-    })
-  }
-
-  recordClaudeApiUsage(record: BackendUsageRecord): void {
-    this.recordUsage({
-      backend: "claude-api",
       transport: record.transport,
       modelName: record.modelName,
       accountKey: record.accountKey,
@@ -650,9 +612,7 @@ export class UsageStatsService implements OnModuleInit {
   private createBackendStateMap(): Record<UsageBackend, BackendUsageState> {
     return {
       codex: this.createBackendState(),
-      google: this.createBackendState(),
       "openai-compat": this.createBackendState(),
-      "claude-api": this.createBackendState(),
     }
   }
 

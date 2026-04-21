@@ -1,8 +1,7 @@
 import { Module } from "@nestjs/common"
 import { ConfigModule } from "@nestjs/config"
 import * as path from "path"
-import { GoogleModule } from "./llm/google/google.module"
-import { AnthropicModule } from "./protocol/anthropic/anthropic.module"
+import { OpenaiCompatModule } from "./llm/openai/openai-compat.module"
 import { CursorModule } from "./protocol/cursor/cursor.module"
 import { ContextModule } from "./context/context.module"
 import { HealthController } from "./health.controller"
@@ -28,8 +27,7 @@ const ENV_FILE_CANDIDATES = [
       validate: validateEnv,
     }),
     PersistenceModule,
-    GoogleModule,
-    AnthropicModule,
+    OpenaiCompatModule,
     CursorModule,
     ContextModule,
     ModelModule,

@@ -60,18 +60,12 @@ import {
   NameTabResponseSchema,
   SubmitSpansResponseSchema,
 } from "../../../gen/aiserver/v1_pb"
-import { AnthropicApiService } from "../../../llm/anthropic/anthropic-api.service"
-import { GoogleModelCacheService } from "../../../llm/google/google-model-cache.service"
-import { GoogleService } from "../../../llm/google/google.service"
-import { CodexService } from "../../../llm/openai/codex.service"
 import { OpenaiCompatService } from "../../../llm/openai/openai-compat.service"
 import {
-  DEFAULT_GEMINI_MODEL,
-  canPublicClaudeModelUseGoogle,
+  detectModelFamily,
   getCursorDisplayModels,
   resolveCloudCodeModel,
 } from "../../../llm/shared/model-registry"
-import { ModelRouterService } from "../../../llm/shared/model-router.service"
 import {
   appendRequestedCursorModels,
   buildCursorAvailableModel,
@@ -99,7 +93,7 @@ const ENABLED_CURSOR_FEATURES = new Set<string>([
  * GPT-5.4 variants (High Fast, Extra high Fast, etc.) must be enabled
  * manually in Cursor UI because defaultOn only works at the model level.
  */
-const DEFAULT_ON_MODELS = new Set<string>(["gemini-3.1-pro-high"])
+const DEFAULT_ON_MODELS = new Set<string>(["gpt-5.4"])
 
 function buildStatsigBootstrapConfig(
   featureGates: Iterable<string>,
@@ -241,58 +235,23 @@ export class AiserverMockController {
   private readonly logger = new Logger(AiserverMockController.name)
 
   constructor(
-    private readonly googleService: GoogleService,
-    private readonly googleModelCache: GoogleModelCacheService,
-    private readonly codexService: CodexService,
-    private readonly anthropicApiService: AnthropicApiService,
-    private readonly modelRouter: ModelRouterService,
     private readonly openaiCompatService: OpenaiCompatService,
     private readonly knowledgeBaseService: KnowledgeBaseService
   ) {}
 
   private isGptBackendAvailable(): boolean {
-    return (
-      this.openaiCompatService.isAvailable() || this.codexService.isAvailable()
-    )
-  }
-
-  private getCursorGptModelTier(): string | null {
-    // Cursor account display can be independent, but model discovery should
-    // still follow the real Codex backend entitlement when we know it.
-    if (this.openaiCompatService.isAvailable()) {
-      return null
-    }
-
-    return this.codexService.getModelTier()
+    return this.openaiCompatService.isAvailable()
   }
 
   private isCursorModelCurrentlyRoutable(modelId: string): boolean {
+    if (!this.openaiCompatService.isAvailable()) {
+      return false
+    }
+
     const resolved = resolveCloudCodeModel(modelId)
-    if (!resolved) {
-      return this.anthropicApiService.supportsModel(modelId)
-    }
-
-    if (resolved.family === "gpt") {
-      if (this.openaiCompatService.isAvailable()) {
-        return true
-      }
-
-      return this.codexService.supportsModel(modelId)
-    }
-
-    if (resolved.family === "gemini") {
-      return (
-        this.modelRouter.isGoogleAvailable &&
-        this.googleModelCache.isValidModel(resolved.cloudCodeId)
-      )
-    }
-
-    return (
-      this.anthropicApiService.supportsModel(modelId) ||
-      (this.modelRouter.isGoogleAvailable &&
-        canPublicClaudeModelUseGoogle(modelId) &&
-        this.googleModelCache.isValidModel(resolved.cloudCodeId))
-    )
+    return resolved
+      ? resolved.family === "gpt"
+      : detectModelFamily(modelId) === "gpt"
   }
 
   private deriveLocalTabName(userRequest: string): string {
@@ -379,12 +338,11 @@ export class AiserverMockController {
     let models = appendRequestedCursorModels(
       getCursorDisplayModels({
         includeCodex: this.isGptBackendAvailable(),
-        codexModelTier: this.getCursorGptModelTier(),
         excludeMaxNamedModels: options?.excludeMaxNamedModels ?? false,
-        extraModels: this.anthropicApiService.getCursorDisplayModels(),
       }),
       options?.additionalModelNames
     )
+    models = models.filter((model) => model.family === "gpt")
 
     if (!options?.includeHiddenModels) {
       models = models.filter((model) => !model.isHidden || model.isUserAdded)
@@ -446,9 +404,8 @@ export class AiserverMockController {
     return selectPreferredCursorModelName(models, [
       MOCK_DEFAULTS.defaultModel,
       "gpt-5",
-      "claude-sonnet-4-6",
-      "claude-sonnet-4-5",
-      "gemini-2.5-pro",
+      "gpt-4.1",
+      "gpt-4o",
     ])
   }
 
@@ -670,9 +627,8 @@ export class AiserverMockController {
       const defaultSelection = resolveCursorDefaultSelection(allModels, [
         MOCK_DEFAULTS.defaultModel,
         "gpt-5",
-        "claude-sonnet-4-6",
-        "claude-sonnet-4-5",
-        "gemini-2.5-pro",
+        "gpt-4.1",
+        "gpt-4o",
       ])
       const parameterizedMode = request.useModelParameters
 
@@ -873,9 +829,8 @@ export class AiserverMockController {
     const selection = resolveCursorDefaultSelection(models, [
       MOCK_DEFAULTS.defaultModel,
       "gpt-5",
-      "claude-sonnet-4-6",
-      "claude-sonnet-4-5",
-      "gemini-2.5-pro",
+      "gpt-4.1",
+      "gpt-4o",
     ])
     const response = create(GetDefaultModelResponseSchema, {
       model: selection.model,
@@ -913,9 +868,8 @@ export class AiserverMockController {
     const selection = resolveCursorDefaultSelection(models, [
       MOCK_DEFAULTS.defaultModel,
       "gpt-5",
-      "claude-sonnet-4-6",
-      "claude-sonnet-4-5",
-      "gemini-2.5-pro",
+      "gpt-4.1",
+      "gpt-4o",
     ])
     const selectedModel =
       models.find((model) => model.name === selection.model) || models[0]
@@ -1293,9 +1247,12 @@ export class AiserverMockController {
   @Post("aiserver.v1.CppService/AvailableModels")
   handleCppAvailableModels(@Res() res: FastifyReply): void {
     const models = this.buildCursorModels().map((model) => model.name)
+    const defaultModel = models.includes(MOCK_DEFAULTS.defaultModel)
+      ? MOCK_DEFAULTS.defaultModel
+      : models[0] || ""
     const response = create(AvailableCppModelsResponseSchema, {
       models,
-      defaultModel: DEFAULT_GEMINI_MODEL,
+      defaultModel,
     })
     this.logModelNames("CppService.AvailableModels response", models)
     this.sendProto(res, AvailableCppModelsResponseSchema, response)
@@ -1403,25 +1360,13 @@ export class AiserverMockController {
    * 3. Refresh Google model cache only when the backend is healthy
    */
   private async refreshModelsWithTimeout(timeoutMs: number): Promise<void> {
-    const refresh = async () => {
-      // 1. Hot-reload accounts from config files
+    const refresh = () => {
       const openaiAdded = this.openaiCompatService.reloadAccounts()
-      const codexAdded = this.codexService.reloadAccounts()
-      const claudeChanges = await this.anthropicApiService.reloadAccounts()
 
-      if (openaiAdded + codexAdded + claudeChanges > 0) {
+      if (openaiAdded > 0) {
         this.logger.log(
-          `[Model Refresh] Hot-reloaded accounts: openai-compat(add)=${openaiAdded}, codex(add)=${codexAdded}, claude-api(changes)=${claudeChanges}`
+          `[Model Refresh] Hot-reloaded accounts: openai-compat(add)=${openaiAdded}`
         )
-      }
-
-      // 2. Recompute Google backend availability from a real health check.
-      const googleAvailable = await this.googleService.checkAvailability()
-      this.modelRouter.updateGoogleAvailability(googleAvailable)
-
-      // 3. Only refresh the cache when the backend is actually reachable.
-      if (googleAvailable) {
-        await this.googleModelCache.forceRefresh()
       }
     }
 
@@ -1431,7 +1376,7 @@ export class AiserverMockController {
     })
 
     try {
-      await Promise.race([refresh(), timeout])
+      await Promise.race([Promise.resolve().then(refresh), timeout])
     } catch (error) {
       this.logger.debug(
         `Model refresh failed: ${error instanceof Error ? error.message : String(error)}`

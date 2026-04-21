@@ -964,7 +964,7 @@ export class CursorRequestParser {
       modelDetailsVariantSelection?.baseModel ||
       modelDetailsBaseModel ||
       req.modelDetails?.modelId ||
-      "claude-sonnet-4-20250514"
+      "gpt-5.4"
 
     // 提取 conversationId
     const conversationId = req.conversationId || undefined

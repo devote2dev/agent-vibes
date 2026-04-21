@@ -110,9 +110,6 @@ export async function activate(
   // ── First-run onboarding ──────────────────────────────────────────
   const needsCerts = !config.hasCertificates()
   const hasAnyAccounts =
-    config.getAccountCount(config.antigravityAccountsPath) > 0 ||
-    config.getAccountCount(config.claudeApiAccountsPath) > 0 ||
-    config.getAccountCount(config.codexAccountsPath) > 0 ||
     config.getAccountCount(config.openaiCompatAccountsPath) > 0
 
   if (needsCerts || !hasAnyAccounts) {
@@ -133,7 +130,7 @@ export async function activate(
       if (!hasAnyAccounts) {
         await vscode.commands.executeCommand(CMD.OPEN_DASHBOARD)
         vscode.window.showInformationMessage(
-          "Add at least one backend account from the Agent Vibes Dashboard."
+          "Add at least one OpenAI-compatible account from the Agent Vibes Dashboard."
         )
       }
     }

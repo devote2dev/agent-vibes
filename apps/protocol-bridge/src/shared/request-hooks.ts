@@ -61,13 +61,6 @@ export function registerRequestHooks(
           }
         }
       }
-
-      // Log Claude CLI requests
-      if (url.includes("/v1/messages")) {
-        logger.debug(
-          `[Claude CLI] ${request.method} ${url} - Content-Type: ${request.headers["content-type"]}`
-        )
-      }
     }
   )
 }

@@ -7,8 +7,6 @@
  *   agent-vibes cert                     Generate SSL certificates
  *   agent-vibes sync --ide|--tools [--accounts-file PATH]
  *                                         Sync Antigravity credentials
- *   agent-vibes sync --claude [--accounts-file PATH]
- *                                         Sync Claude Code third-party credentials
  *   agent-vibes sync --codex [--accounts-file PATH]
  *                                         Sync Codex credentials
  *   agent-vibes forward hosts|on|off|status
@@ -47,8 +45,8 @@ if (
   console.log(`
 agent-vibes — Unified Agent Gateway
 
-Enables Claude Code CLI and Cursor IDE to use Antigravity AI backends
-through protocol translation.
+Enables Cursor IDE to use Antigravity AI backends through protocol
+translation.
 
 Usage:
   agent-vibes                         Start the gateway server
@@ -59,8 +57,6 @@ Configuration:
   Antigravity:
     agent-vibes sync --ide            Sync credentials from Antigravity IDE
     agent-vibes sync --tools          Sync credentials from Antigravity Manager
-  Claude:
-    agent-vibes sync --claude         Sync credentials from Claude Code settings
   Codex:
     agent-vibes sync --codex          Sync credentials from Codex CLI auth.json
 
@@ -120,11 +116,6 @@ function tsxScript(scriptPath, scriptArgs = [], opts = {}) {
 if (command === "sync") {
   if (args.includes("--deploy")) {
     nodeScript("scripts/accounts/sync-deploy.js", args.slice(1))
-  } else if (args.includes("--claude")) {
-    nodeScript(
-      "scripts/accounts/sync-claude-account.js",
-      args.slice(1).filter((arg) => arg !== "--claude")
-    )
   } else if (args.includes("--codex")) {
     nodeScript(
       "scripts/accounts/sync-codex-account.js",

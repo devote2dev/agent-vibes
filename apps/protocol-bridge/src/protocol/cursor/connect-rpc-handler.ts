@@ -173,9 +173,20 @@ export class ConnectRPCHandler {
     // Note: Transfer-Encoding is NOT allowed in HTTP/2 - it has its own framing
     res.raw.setHeader("Content-Type", "application/connect+proto")
     res.raw.setHeader("Connect-Protocol-Version", "1")
+    res.raw.setHeader("Cache-Control", "no-cache, no-transform")
+    res.raw.setHeader("X-Accel-Buffering", "no")
 
     // Mark the reply as sent to prevent Fastify from trying to send again
     res.hijack()
+
+    const flushHeaders = (
+      res.raw as FastifyReply["raw"] & {
+        flushHeaders?: () => void
+      }
+    ).flushHeaders
+    if (typeof flushHeaders === "function") {
+      flushHeaders.call(res.raw)
+    }
   }
 
   /**
@@ -185,7 +196,16 @@ export class ConnectRPCHandler {
   writeMessage(res: FastifyReply, data: Buffer, _flags = 0): boolean {
     try {
       // Write data directly - grpcService methods already include the ConnectRPC envelope
-      return res.raw.write(data)
+      const wrote = res.raw.write(data)
+      const flush = (
+        res.raw as FastifyReply["raw"] & {
+          flush?: () => void
+        }
+      ).flush
+      if (typeof flush === "function") {
+        flush.call(res.raw)
+      }
+      return wrote
     } catch (error) {
       this.logger.error("Failed to write message", error)
       return false

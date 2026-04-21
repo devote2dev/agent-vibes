@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <strong>统一 Agent 网关</strong> — 通过 <strong>Claude Code CLI</strong> 和 <strong>Cursor IDE</strong> 使用 <strong>Antigravity</strong> 与 <strong>Codex</strong> AI 后端。
+  <strong>统一 Agent 网关</strong> — 通过 <strong>Cursor IDE</strong> 使用 <strong>Antigravity</strong> 与 <strong>Codex</strong> AI 后端。
 </p>
 
 > [!WARNING]
@@ -29,14 +29,13 @@ Agent Vibes 是一个统一的 AI Agent 网关。它不只是做客户端与后�
 
 **客户端**（前端）：
 
-- **Claude Code CLI** — Anthropic Messages API
 - **Cursor IDE** — 协议兼容的原生 ConnectRPC/gRPC 实现
 
 **后端**（后端）：
 
 - **Antigravity IDE** — 协议兼容的 Google Cloud Code API
 - **Codex CLI** — 面向 GPT 与 Codex 模型的 OpenAI 兼容 API
-- **Claude 兼容 API** — 通过第三方 key 直连 Anthropic-compatible `/v1/messages`
+- **Claude 兼容 API** — 通过第三方 key 直连 Anthropic-compatible 后端
 
 > **免责声明：** 本项目仅用于学习与研究目的。
 >
@@ -48,9 +47,9 @@ Agent Vibes 是一个统一的 AI Agent 网关。它不只是做客户端与后�
 + - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - +
 │                          Clients                            │
 │                                                             │
-│  Claude Code CLI                Cursor IDE                  │
-│  POST /v1/messages              POST /agent.v1.*            │
-│  (Anthropic SSE)                (ConnectRPC/gRPC)           │
+│                         Cursor IDE                          │
+│                    POST /agent.v1.*                        │
+│                   (ConnectRPC/gRPC)                        │
 + - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - +
                               │
                               ▼
@@ -68,7 +67,7 @@ Agent Vibes 是一个统一的 AI Agent 网关。它不只是做客户端与后�
 
 | 领域                 | 能力                                                                                                                                                                |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 协议与客户端         | 原生支持 Claude Code CLI 与 Cursor IDE；其中 Claude Code CLI 走 Anthropic Messages API (SSE)，Cursor IDE 走原生 ConnectRPC/gRPC Agent 通道实现。                    |
+| 协议与客户端         | 原生支持 Cursor IDE，并实现其原生 ConnectRPC/gRPC Agent 通道。                                                                                                      |
 | Cursor 协议实现      | 直接实现 Cursor 协议本身，包含完整的流式工具调用循环（streaming tool loop）与相关工具协议映射，而不只是兼容接口或简单转发。                                         |
 | 路由与后端           | 在 Antigravity IDE、Claude 兼容 API、Codex CLI 与 OpenAI-compatible API 之间路由请求；覆盖 Gemini、Claude、GPT / O 系列模型，并结合后端可用性与模型能力做路由决策。 |
 | 账号池与配额         | 包含原生 worker / process pool、账号池状态、cooldown、模型级 cooldown、Google / Codex 配额视图、速率限制视图，以及面向多账号的轮转与可用性管理。                    |
@@ -82,8 +81,8 @@ CLIProxyAPI 更偏 API-first 和 CLI 场景；Agent Vibes 则把主要精力放�
 
 - **Cursor：** Agent Vibes 并不止步于 OpenAI / Claude 兼容接口，而是直接实现了 Cursor 原生 ConnectRPC/gRPC Agent 通道，以协议兼容的 protobuf 定义实现了互操作性，并直接实现流式工具循环。
 - **Antigravity：** 本仓库当前的主路径是较新的 worker-native 方案，围绕运行 Antigravity 自身运行时与模块来构建，使 Cloud Code 请求保持协议兼容，并在此基础上实现配额感知的 worker 轮转。
-- **致谢：** 本项目借鉴和移植了大量开源项目的代码与思路，其中 Claude Code CLI 和 Codex CLI 主要参考
-  CLIProxyAPI，在 TypeScript/NestJS 架构下重写。Cursor 原生协议层和 Antigravity worker 池为原创实现。
+- **致谢：** 本项目借鉴和移植了大量开源项目的代码与思路，其中 Claude 兼容与 Codex 集成主要参考
+  CLIProxyAPI，并在 TypeScript/NestJS 架构下重写。Cursor 原生协议层和 Antigravity worker 池为原创实现。
 
 ## 快速开始
 
@@ -156,6 +155,9 @@ CLIProxyAPI 更偏 API-first 和 CLI 场景；Agent Vibes 则把主要精力放�
 Cursor 客户端侧使用 free 账号即可，不需要开通 Cursor 付费订阅。
 
 从 [GitHub Releases](https://github.com/funny-vibes/agent-vibes/releases) 一键下载并安装：
+兼容 Cursor 版本：`3.1.14`。
+兼容 Cursor 版本：`3.1.14`。
+兼容 Cursor 版本：`3.1.14`。
 兼容 Cursor 版本：`3.1.14`。
 
 #### macOS Apple Silicon
@@ -238,12 +240,6 @@ agent-vibes sync --ide       # 从 Antigravity IDE 同步
 agent-vibes sync --tools     # 从 Antigravity Manager 同步
 ```
 
-Claude Code 第三方配置：
-
-```bash
-agent-vibes sync --claude
-```
-
 Codex：
 
 ```bash
@@ -264,7 +260,6 @@ agent-vibes sync --codex
 | 3    | Dashboard → Accounts                              | _主入口_                              | 在账号管理 tab 中完成账号配置；支持新增、编辑、OAuth、token 导入等操作。 |
 | 3    | Agent Vibes: Sync Antigravity IDE Credentials     | `agentVibes.syncAntigravityIDE`       | 从 Antigravity IDE 导入凭据。                                            |
 | 3    | Agent Vibes: Sync Antigravity Tool Credentials    | `agentVibes.syncAntigravityTools`     | 从 Antigravity Manager / tools 导入凭据。                                |
-| 3    | Agent Vibes: Sync Claude Credentials              | `agentVibes.syncClaude`               | 将 Claude 兼容凭据同步到 Agent Vibes。                                   |
 | 3    | Agent Vibes: Sync Codex Credentials               | `agentVibes.syncCodex`                | 将 Codex 凭据同步到 Agent Vibes。                                        |
 | 3    | Agent Vibes: Open OpenAI-Compatible Accounts JSON | `agentVibes.openOpenAICompatAccounts` | 打开 `openai-compat-accounts.json` 进行手动配置。                        |
 | 3    | Agent Vibes: Open Claude API Accounts JSON        | `agentVibes.openClaudeApiAccounts`    | 打开 `claude-api-accounts.json` 进行手动配置。                           |
@@ -294,20 +289,11 @@ agent-vibes sync --codex
 - 如需确认运行状态，打开 Dashboard 查看 Overview、Accounts、Logs 与 Diagnostics。
 - 在 Cursor 中直接发起一次真实请求，验证账号、路由与工具调用是否正常。
 
-#### Claude Code CLI（可选）
+#### Claude 兼容后端
 
-如果你还需要把 Claude Code CLI 接到同一个本地代理，可使用：
-
-```bash
-agent-vibes                  # 启动代理
-```
-
-在另一个终端中：
-
-```bash
-export ANTHROPIC_BASE_URL=https://localhost:8000
-claude
-```
+Cursor 仍然可以通过 Claude 兼容 API 路由 Claude 模型。
+可在 Dashboard -> Accounts 中配置，或直接编辑
+`claude-api-accounts.json`。
 
 > **提示：** 可以把 `export ANTHROPIC_BASE_URL=https://localhost:8000` 写入你的 shell profile，以便长期生效。
 
@@ -328,7 +314,7 @@ agent-vibes sync --tools
 
 - 凭据会同步到 `~/.agent-vibes/data/antigravity-accounts.json`。
 - 支持多账号轮转。
-- **Claude 模型路由：** 当 Claude Code CLI 通过 Google 后端路由时，
+- **Claude 模型路由：** 当 Cursor 通过 Google 后端路由 Claude 系列请求时，
   只有 **Opus** 模型走 Claude-through-Google（Cloud Code）路径。
   非 Opus 的 Claude 模型（Sonnet、Haiku 等）会自动重定向到
   **Gemini 3.1 Pro High**，从而节省 Claude 配额用于复杂的 agentic 任务。
@@ -397,9 +383,7 @@ agent-vibes sync --codex
 
 配置方式：
 
-- `agent-vibes sync --claude` 会读取 `~/.claude/settings.json`，并在 `~/.agent-vibes/data/claude-api-accounts.json` 中写入或更新一个受管理的 `claude-code-sync` 条目。
-  这个受管理条目会以当前源设置为准；如果源设置里已经没有显式模型 ID，旧的受管 `models` 也会被清掉，以便动态发现生效。
-- 或手动编辑 `~/.agent-vibes/data/claude-api-accounts.json`：
+- 手动编辑 `~/.agent-vibes/data/claude-api-accounts.json`：
 
 ```json
 {
@@ -471,12 +455,9 @@ agent-vibes/
 │       │   │   │   ├── cursor-connect-stream.service.ts
 │       │   │   │   ├── cursor-grpc.service.ts
 │       │   │   │   └── ...                    #   （鉴权、知识库、模型协议等）
-│       │   │   └── anthropic/                 #   AnthropicModule — Claude Code CLI
-│       │   │       ├── anthropic.module.ts
-│       │   │       ├── tokenizer.service.ts   #   本地 /count_tokens fallback
-│       │   │       ├── messages.controller.ts #   POST /v1/messages
+│       │   │   └── anthropic/                 #   Cursor 共享消息路由 DTO / 服务
 │       │   │       ├── messages.service.ts
-│       │   │       └── dto/                   #   请求 DTO
+│       │   │       └── dto/                   #   共享请求 DTO
 │       │   │
 │       │   ├── context/                       # ← 会话上下文
 │       │   │   ├── context.module.ts          #   ContextModule
@@ -511,15 +492,12 @@ agent-vibes/
 
 ## API 端点
 
-| 路径                         | 方法 | 协议                         | 说明                     |
-| ---------------------------- | ---- | ---------------------------- | ------------------------ |
-| `/v1/messages`               | POST | Anthropic Messages API (SSE) | Claude Code CLI          |
-| `/v1/messages/count_tokens`  | POST | Anthropic Messages API       | 请求 token 计数          |
-| `/agent.v1.AgentService/Run` | POST | ConnectRPC (HTTP/2 BiDi)     | Cursor IDE（Agent 模式） |
-| `/v1/models`                 | GET  | REST JSON                    | Anthropic 模型列表       |
-| `/v1/anthropic/models`       | GET  | REST JSON                    | 可用模型列表             |
-| `/health`                    | GET  | REST JSON                    | 健康检查                 |
-| `/docs`                      | GET  | Swagger UI                   | API 文档                 |
+| 路径                         | 方法 | 协议                     | 说明                     |
+| ---------------------------- | ---- | ------------------------ | ------------------------ |
+| `/agent.v1.AgentService/Run` | POST | ConnectRPC (HTTP/2 BiDi) | Cursor IDE（Agent 模式） |
+| `/v1/models`                 | GET  | REST JSON                | Anthropic 模型列表       |
+| `/health`                    | GET  | REST JSON                | 健康检查                 |
+| `/docs`                      | GET  | Swagger UI               | API 文档                 |
 
 ## 技术栈
 

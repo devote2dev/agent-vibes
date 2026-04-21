@@ -394,6 +394,8 @@ interface OpenaiCompatAccount extends CooldownableAccount {
   maxContextTokens?: number
   source: "env" | "file"
   stateKey: string
+  inflightRequests: number
+  pendingAcquires: Array<() => void>
 }
 
 type PersistedOpenaiCompatAccountState = PersistedBackendAccountState
@@ -414,8 +416,9 @@ interface OpenaiCompatConfigFile {
 @Injectable()
 export class OpenaiCompatService implements OnModuleInit {
   private readonly logger = new Logger(OpenaiCompatService.name)
-  private readonly STREAM_TRANSIENT_RETRY_COUNT = 3
-  private readonly STREAM_TRANSIENT_RETRY_BASE_DELAY_MS = 1_000
+  private readonly STREAM_BOOTSTRAP_RETRY_BASE_DELAY_MS = 1_000
+  private readonly STREAM_BOOTSTRAP_RETRY_MAX_DELAY_MS = 30_000
+  private accountMaxConcurrency = 1
 
   /** All loaded accounts (round-robin pool) */
   private accounts: OpenaiCompatAccount[] = []
@@ -500,6 +503,8 @@ export class OpenaiCompatService implements OnModuleInit {
       stateKey: this.buildAccountStateKey(params.apiKey, params.baseUrl),
       cooldownUntil: 0,
       modelStates: new Map(),
+      inflightRequests: 0,
+      pendingAcquires: [],
     }
   }
 
@@ -756,42 +761,60 @@ export class OpenaiCompatService implements OnModuleInit {
     })
   }
 
-  private parsePositiveTimeoutMs(envName: string, fallbackMs: number): number {
+  private parseOptionalTimeoutMs(
+    envName: string,
+    fallbackMs?: number
+  ): number | undefined {
     const raw = this.configService.get<string>(envName, "").trim()
     if (!raw) return fallbackMs
+
+    const normalized = raw.toLowerCase()
+    if (
+      normalized === "0" ||
+      normalized === "false" ||
+      normalized === "off" ||
+      normalized === "none" ||
+      normalized === "disable" ||
+      normalized === "disabled"
+    ) {
+      return undefined
+    }
 
     const parsed = Number.parseInt(raw, 10)
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackMs
   }
 
-  private getStreamResponseHeadersTimeoutMs(): number {
-    return this.parsePositiveTimeoutMs(
+  private getStreamResponseHeadersTimeoutMs(): number | undefined {
+    return this.parseOptionalTimeoutMs(
       "OPENAI_COMPAT_STREAM_HEADERS_TIMEOUT_MS",
       60_000
     )
   }
 
-  private getStreamFirstChunkTimeoutMs(): number {
-    return this.parsePositiveTimeoutMs(
-      "OPENAI_COMPAT_STREAM_FIRST_CHUNK_TIMEOUT_MS",
-      15_000
+  private getStreamFirstChunkTimeoutMs(): number | undefined {
+    return this.parseOptionalTimeoutMs(
+      "OPENAI_COMPAT_STREAM_FIRST_CHUNK_TIMEOUT_MS"
     )
   }
 
-  private getStreamIdleTimeoutMs(): number {
-    return this.parsePositiveTimeoutMs(
-      "OPENAI_COMPAT_STREAM_IDLE_TIMEOUT_MS",
-      120_000
-    )
+  private getStreamIdleTimeoutMs(): number | undefined {
+    return this.parseOptionalTimeoutMs("OPENAI_COMPAT_STREAM_IDLE_TIMEOUT_MS")
   }
 
   private async fetchWithResponseHeadersTimeout(
     url: string,
     options: RequestInit & { dispatcher?: unknown },
-    timeoutMs: number,
+    timeoutMs: number | undefined,
     timeoutMessage: string,
     abortSignal?: AbortSignal
   ): Promise<Response> {
+    if (!timeoutMs) {
+      return await fetch(url, {
+        ...options,
+        ...(abortSignal ? { signal: abortSignal } : {}),
+      })
+    }
+
     const requestSignal = createAbortSignalWithTimeout(timeoutMs, abortSignal)
 
     try {
@@ -816,10 +839,26 @@ export class OpenaiCompatService implements OnModuleInit {
 
   private async readStreamChunkWithTimeout(
     reader: ReadableStreamDefaultReader<Uint8Array>,
-    timeoutMs: number,
+    timeoutMs: number | undefined,
     timeoutMessage: string,
     abortSignal?: AbortSignal
   ): Promise<ReadableStreamReadResult<Uint8Array>> {
+    if (!timeoutMs) {
+      const externalAbort = createAbortPromise(
+        abortSignal,
+        "OpenAI-compatible stream aborted"
+      )
+
+      try {
+        return await Promise.race([
+          reader.read(),
+          ...(externalAbort.promise ? [externalAbort.promise] : []),
+        ])
+      } finally {
+        externalAbort.cleanup()
+      }
+    }
+
     let timer: NodeJS.Timeout | undefined
     const externalAbort = createAbortPromise(
       abortSignal,
@@ -923,9 +962,21 @@ export class OpenaiCompatService implements OnModuleInit {
       this.responsesApiMode = "auto"
     }
 
+    this.accountMaxConcurrency = Math.max(
+      1,
+      this.parseOptionalPositiveInt(
+        this.configService.get<string>(
+          "OPENAI_COMPAT_ACCOUNT_MAX_CONCURRENCY",
+          "1"
+        ),
+        1
+      )
+    )
+
     this.logger.log(
       `OpenAI-compatible backend initialized: ${this.accounts.length} account(s), ` +
-        `responsesApiMode=${this.responsesApiMode}`
+        `responsesApiMode=${this.responsesApiMode}, ` +
+        `accountMaxConcurrency=${this.accountMaxConcurrency}`
     )
     for (const acct of this.accounts) {
       const stateSummary = isAccountDisabled(acct)
@@ -1006,6 +1057,12 @@ export class OpenaiCompatService implements OnModuleInit {
    * Skips permanently disabled accounts and throws a typed error when no account is usable.
    */
   private nextAccount(model?: string): OpenaiCompatAccount {
+    const immediate = this.pickAvailableAccountWithCapacity(model)
+    if (immediate) {
+      this.accountIndex = (immediate.index + 1) % this.accounts.length
+      return immediate.account
+    }
+
     const targetModel = model || ""
     const result = pickAvailableAccount(
       this.accounts,
@@ -1626,7 +1683,7 @@ export class OpenaiCompatService implements OnModuleInit {
         url,
         fetchOptions,
         responseHeadersTimeoutMs,
-        `OpenAI-compatible stream timed out waiting for upstream response headers after ${responseHeadersTimeoutMs}ms`
+        `OpenAI-compatible stream timed out waiting for upstream response headers after ${responseHeadersTimeoutMs ?? 0}ms`
       )
     } catch (error) {
       throw this.buildTransientFailureError(
@@ -1671,7 +1728,7 @@ export class OpenaiCompatService implements OnModuleInit {
           receivedChunk ? idleTimeoutMs : firstChunkTimeoutMs,
           receivedChunk
             ? "OpenAI-compatible stream timed out while waiting for the next SSE chunk"
-            : `OpenAI-compatible stream timed out waiting for the first SSE chunk after ${firstChunkTimeoutMs}ms`
+            : `OpenAI-compatible stream timed out waiting for the first SSE chunk after ${firstChunkTimeoutMs ?? 0}ms`
         )
         if (done) break
         receivedChunk = true
@@ -1787,6 +1844,118 @@ export class OpenaiCompatService implements OnModuleInit {
     }
   }
 
+  private parseOptionalPositiveInt(
+    rawValue: string | undefined,
+    fallback: number
+  ): number {
+    const raw = (rawValue || "").trim()
+    if (!raw) {
+      return fallback
+    }
+
+    const parsed = Number.parseInt(raw, 10)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+  }
+
+  private pickAvailableAccountWithCapacity(
+    model?: string
+  ): { account: OpenaiCompatAccount; index: number } | null {
+    if (this.accounts.length === 0) {
+      return null
+    }
+
+    const now = Date.now()
+    const targetModel = model || ""
+
+    for (let offset = 0; offset < this.accounts.length; offset++) {
+      const index = (this.accountIndex + offset) % this.accounts.length
+      const account = this.accounts[index]!
+
+      if (!isAccountAvailableForModel(account, targetModel, now)) {
+        continue
+      }
+
+      if (account.inflightRequests >= this.accountMaxConcurrency) {
+        continue
+      }
+
+      return { account, index }
+    }
+
+    return null
+  }
+
+  private async acquireAccountLease(
+    account: OpenaiCompatAccount,
+    model: string,
+    abortSignal?: AbortSignal
+  ): Promise<() => void> {
+    if (account.inflightRequests < this.accountMaxConcurrency) {
+      account.inflightRequests += 1
+      return () => this.releaseAccountLease(account)
+    }
+
+    const label = account.label || account.baseUrl
+    this.logger.warn(
+      `[OpenAI-Compat] Account ${label} is busy (${account.inflightRequests}/${this.accountMaxConcurrency}) for model ${model}; queueing request`
+    )
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+
+      const wake = () => {
+        if (settled) {
+          return
+        }
+        settled = true
+        abortSignal?.removeEventListener("abort", onAbort)
+        resolve()
+      }
+
+      const onAbort = () => {
+        if (settled) {
+          return
+        }
+        settled = true
+        const idx = account.pendingAcquires.indexOf(wake)
+        if (idx >= 0) {
+          account.pendingAcquires.splice(idx, 1)
+        }
+        reject(
+          new UpstreamRequestAbortedError(
+            "OpenAI-compatible request aborted while waiting for an account slot"
+          )
+        )
+      }
+
+      account.pendingAcquires.push(wake)
+      if (abortSignal) {
+        if (abortSignal.aborted) {
+          onAbort()
+          return
+        }
+        abortSignal.addEventListener("abort", onAbort, { once: true })
+      }
+    })
+
+    account.inflightRequests += 1
+    this.logger.log(
+      `[OpenAI-Compat] Dequeued request onto account ${label} for model ${model}`
+    )
+    return () => this.releaseAccountLease(account)
+  }
+
+  private releaseAccountLease(account: OpenaiCompatAccount): void {
+    if (account.inflightRequests > 0) {
+      account.inflightRequests -= 1
+    }
+
+    const next = account.pendingAcquires.shift()
+    if (next) {
+      next()
+    }
+  }
+
   /**
    * Check if an error from Chat Completions should trigger Responses API fallback.
    */
@@ -1891,7 +2060,9 @@ export class OpenaiCompatService implements OnModuleInit {
 
       const onAbort = () => {
         cleanup()
-        reject(new UpstreamRequestAbortedError("OpenAI-compatible stream aborted"))
+        reject(
+          new UpstreamRequestAbortedError("OpenAI-compatible stream aborted")
+        )
       }
 
       const cleanup = () => {
@@ -1912,13 +2083,10 @@ export class OpenaiCompatService implements OnModuleInit {
       suppressTemporaryState: boolean
     ) => AsyncGenerator<string, void, unknown>
   ): AsyncGenerator<string, void, unknown> {
-    for (
-      let retryIndex = 0;
-      retryIndex <= this.STREAM_TRANSIENT_RETRY_COUNT;
-      retryIndex += 1
-    ) {
-      const suppressTemporaryState =
-        retryIndex < this.STREAM_TRANSIENT_RETRY_COUNT
+    let retryAttempt = 0
+
+    while (true) {
+      const suppressTemporaryState = true
       let emittedAnyEvent = false
 
       try {
@@ -1938,22 +2106,23 @@ export class OpenaiCompatService implements OnModuleInit {
         }
 
         const shouldRetry =
-          !emittedAnyEvent &&
-          retryIndex < this.STREAM_TRANSIENT_RETRY_COUNT &&
-          this.shouldRetryStreamBootstrapError(error)
+          !emittedAnyEvent && this.shouldRetryStreamBootstrapError(error)
 
         if (!shouldRetry) {
           throw error
         }
 
         this.clearRetryCooldownState(account, model)
-        const delayMs =
-          this.STREAM_TRANSIENT_RETRY_BASE_DELAY_MS * (retryIndex + 1)
+        retryAttempt += 1
+        const delayMs = Math.min(
+          this.STREAM_BOOTSTRAP_RETRY_BASE_DELAY_MS * retryAttempt,
+          this.STREAM_BOOTSTRAP_RETRY_MAX_DELAY_MS
+        )
         const preview =
           error instanceof Error ? error.message.slice(0, 160) : String(error)
 
         this.logger.warn(
-          `[OpenAI-Compat] ${label} failed before first event for ${model}; retrying in ${delayMs}ms (attempt ${retryIndex + 2}/${this.STREAM_TRANSIENT_RETRY_COUNT + 1}). error=${preview}`
+          `[OpenAI-Compat] ${label} failed before first event for ${model}; retrying in ${delayMs}ms (attempt ${retryAttempt}, waiting for first upstream payload). error=${preview}`
         )
         await this.waitForStreamRetryDelay(delayMs, abortSignal)
       }
@@ -1988,53 +2157,61 @@ export class OpenaiCompatService implements OnModuleInit {
     }
 
     const account = this.nextAccount(dto.model)
+    const releaseAccountLease = await this.acquireAccountLease(
+      account,
+      dto.model
+    )
     const endpoint = this.resolveEndpoint(dto.model, account)
 
-    if (endpoint === "responses") {
+    try {
+      if (endpoint === "responses") {
+        try {
+          const result = await this.sendClaudeMessageViaResponses(
+            dto,
+            account,
+            this.responsesApiMode !== "always"
+          )
+          this.recordEndpointSuccess(dto.model, "responses", account)
+          return result
+        } catch (e) {
+          if (!this.shouldFallbackToChatCompletionsApi(e, dto.model)) {
+            throw e
+          }
+          this.logger.warn(
+            `[OpenAI-Compat] Responses API failed for ${dto.model}, trying Chat Completions: ${(e as Error).message?.slice(0, 100)}`
+          )
+        }
+      }
+
+      // Try Chat Completions
       try {
-        const result = await this.sendClaudeMessageViaResponses(
+        const result = await this.sendClaudeMessageViaChatCompletions(
           dto,
           account,
-          this.responsesApiMode !== "always"
+          endpoint !== "responses"
         )
-        this.recordEndpointSuccess(dto.model, "responses", account)
+        this.recordEndpointSuccess(dto.model, "chat-completions", account)
         return result
       } catch (e) {
-        if (!this.shouldFallbackToChatCompletionsApi(e, dto.model)) {
-          throw e
+        // Check if we should fallback to Responses API
+        const errorMsg = (e as Error).message || ""
+        const status = this.getBackendErrorStatus(e)
+
+        if (
+          endpoint !== "responses" &&
+          this.shouldFallbackToResponsesApi(status, errorMsg, dto.model)
+        ) {
+          this.logger.warn(
+            `[OpenAI-Compat] Chat Completions returned ${status} for ${dto.model}, falling back to Responses API`
+          )
+          const result = await this.sendClaudeMessageViaResponses(dto, account)
+          this.recordEndpointSuccess(dto.model, "responses", account)
+          return result
         }
-        this.logger.warn(
-          `[OpenAI-Compat] Responses API failed for ${dto.model}, trying Chat Completions: ${(e as Error).message?.slice(0, 100)}`
-        )
+        throw e
       }
-    }
-
-    // Try Chat Completions
-    try {
-      const result = await this.sendClaudeMessageViaChatCompletions(
-        dto,
-        account,
-        endpoint !== "responses"
-      )
-      this.recordEndpointSuccess(dto.model, "chat-completions", account)
-      return result
-    } catch (e) {
-      // Check if we should fallback to Responses API
-      const errorMsg = (e as Error).message || ""
-      const status = this.getBackendErrorStatus(e)
-
-      if (
-        endpoint !== "responses" &&
-        this.shouldFallbackToResponsesApi(status, errorMsg, dto.model)
-      ) {
-        this.logger.warn(
-          `[OpenAI-Compat] Chat Completions returned ${status} for ${dto.model}, falling back to Responses API`
-        )
-        const result = await this.sendClaudeMessageViaResponses(dto, account)
-        this.recordEndpointSuccess(dto.model, "responses", account)
-        return result
-      }
-      throw e
+    } finally {
+      releaseAccountLease()
     }
   }
 
@@ -2213,30 +2390,78 @@ export class OpenaiCompatService implements OnModuleInit {
     }
 
     const account = this.nextAccount(dto.model)
+    const releaseAccountLease = await this.acquireAccountLease(
+      account,
+      dto.model,
+      abortSignal
+    )
     const endpoint = this.resolveEndpoint(dto.model, account)
 
-    if (endpoint === "responses") {
-      let emittedResponsesEvents = false
+    try {
+      if (endpoint === "responses") {
+        let emittedResponsesEvents = false
+        try {
+          for await (const event of this.executeStreamWithTransientRetries(
+            "Responses API stream",
+            dto.model,
+            account,
+            abortSignal,
+            (suppressTemporaryState) =>
+              this.sendClaudeMessageStreamViaResponses(
+                dto,
+                account,
+                this.responsesApiMode !== "always",
+                abortSignal,
+                suppressTemporaryState
+              )
+          )) {
+            emittedResponsesEvents = true
+            yield event
+          }
+          this.recordEndpointSuccess(dto.model, "responses", account)
+          return
+        } catch (e) {
+          const abortedError = toUpstreamRequestAbortedError(
+            e,
+            abortSignal,
+            "OpenAI-compatible stream aborted"
+          )
+          if (abortedError) {
+            throw abortedError
+          }
+          if (
+            emittedResponsesEvents ||
+            !this.shouldFallbackToChatCompletionsApi(e, dto.model)
+          ) {
+            throw e
+          }
+          this.logger.warn(
+            `[OpenAI-Compat] Responses API stream failed for ${dto.model}, trying Chat Completions: ${(e as Error).message?.slice(0, 100)}`
+          )
+        }
+      }
+
+      // Try Chat Completions with fallback
+      let emittedChatEvents = false
       try {
         for await (const event of this.executeStreamWithTransientRetries(
-          "Responses API stream",
+          "Chat Completions stream",
           dto.model,
           account,
           abortSignal,
           (suppressTemporaryState) =>
-            this.sendClaudeMessageStreamViaResponses(
+            this.sendClaudeMessageStreamViaChatCompletions(
               dto,
               account,
-              this.responsesApiMode !== "always",
+              endpoint !== "responses",
               abortSignal,
               suppressTemporaryState
             )
         )) {
-          emittedResponsesEvents = true
+          emittedChatEvents = true
           yield event
         }
-        this.recordEndpointSuccess(dto.model, "responses", account)
-        return
+        this.recordEndpointSuccess(dto.model, "chat-completions", account)
       } catch (e) {
         const abortedError = toUpstreamRequestAbortedError(
           e,
@@ -2246,70 +2471,31 @@ export class OpenaiCompatService implements OnModuleInit {
         if (abortedError) {
           throw abortedError
         }
-        if (
-          emittedResponsesEvents ||
-          !this.shouldFallbackToChatCompletionsApi(e, dto.model)
-        ) {
-          throw e
-        }
-        this.logger.warn(
-          `[OpenAI-Compat] Responses API stream failed for ${dto.model}, trying Chat Completions: ${(e as Error).message?.slice(0, 100)}`
-        )
-      }
-    }
 
-    // Try Chat Completions with fallback
-    let emittedChatEvents = false
-    try {
-      for await (const event of this.executeStreamWithTransientRetries(
-        "Chat Completions stream",
-        dto.model,
-        account,
-        abortSignal,
-        (suppressTemporaryState) =>
-          this.sendClaudeMessageStreamViaChatCompletions(
+        const errorMsg = (e as Error).message || ""
+        const status = this.getBackendErrorStatus(e)
+
+        if (
+          !emittedChatEvents &&
+          endpoint !== "responses" &&
+          this.shouldFallbackToResponsesApi(status, errorMsg, dto.model)
+        ) {
+          this.logger.warn(
+            `[OpenAI-Compat] Chat Completions stream returned ${status} for ${dto.model}, falling back to Responses API`
+          )
+          yield* this.sendClaudeMessageStreamViaResponses(
             dto,
             account,
-            endpoint !== "responses",
-            abortSignal,
-            suppressTemporaryState
+            false,
+            abortSignal
           )
-      )) {
-        emittedChatEvents = true
-        yield event
+          this.recordEndpointSuccess(dto.model, "responses", account)
+          return
+        }
+        throw e
       }
-      this.recordEndpointSuccess(dto.model, "chat-completions", account)
-    } catch (e) {
-      const abortedError = toUpstreamRequestAbortedError(
-        e,
-        abortSignal,
-        "OpenAI-compatible stream aborted"
-      )
-      if (abortedError) {
-        throw abortedError
-      }
-
-      const errorMsg = (e as Error).message || ""
-      const status = this.getBackendErrorStatus(e)
-
-      if (
-        !emittedChatEvents &&
-        endpoint !== "responses" &&
-        this.shouldFallbackToResponsesApi(status, errorMsg, dto.model)
-      ) {
-        this.logger.warn(
-          `[OpenAI-Compat] Chat Completions stream returned ${status} for ${dto.model}, falling back to Responses API`
-        )
-        yield* this.sendClaudeMessageStreamViaResponses(
-          dto,
-          account,
-          false,
-          abortSignal
-        )
-        this.recordEndpointSuccess(dto.model, "responses", account)
-        return
-      }
-      throw e
+    } finally {
+      releaseAccountLease()
     }
   }
 
@@ -2351,7 +2537,7 @@ export class OpenaiCompatService implements OnModuleInit {
         url,
         fetchOptions,
         responseHeadersTimeoutMs,
-        `OpenAI-compatible stream timed out waiting for upstream response headers after ${responseHeadersTimeoutMs}ms`,
+        `OpenAI-compatible stream timed out waiting for upstream response headers after ${responseHeadersTimeoutMs ?? 0}ms`,
         abortSignal
       )
     } catch (error) {
@@ -2439,7 +2625,7 @@ export class OpenaiCompatService implements OnModuleInit {
           : FIRST_CHUNK_TIMEOUT_MS
         const timeoutMessage = receivedChunk
           ? "OpenAI-compatible stream timed out while waiting for the next SSE chunk"
-          : `OpenAI-compatible stream timed out waiting for the first SSE chunk after ${FIRST_CHUNK_TIMEOUT_MS}ms`
+          : `OpenAI-compatible stream timed out waiting for the first SSE chunk after ${FIRST_CHUNK_TIMEOUT_MS ?? 0}ms`
 
         const readResult = await this.readStreamChunkWithTimeout(
           reader,
@@ -3060,7 +3246,7 @@ export class OpenaiCompatService implements OnModuleInit {
         url,
         fetchOptions,
         responseHeadersTimeoutMs,
-        `OpenAI-compatible Responses stream timed out waiting for upstream response headers after ${responseHeadersTimeoutMs}ms`,
+        `OpenAI-compatible Responses stream timed out waiting for upstream response headers after ${responseHeadersTimeoutMs ?? 0}ms`,
         abortSignal
       )
     } catch (error) {
@@ -3144,7 +3330,7 @@ export class OpenaiCompatService implements OnModuleInit {
           : FIRST_CHUNK_TIMEOUT_MS
         const timeoutMessage = receivedChunk
           ? "OpenAI-compatible Responses stream timed out while waiting for the next SSE chunk"
-          : `OpenAI-compatible Responses stream timed out waiting for the first SSE chunk after ${FIRST_CHUNK_TIMEOUT_MS}ms`
+          : `OpenAI-compatible Responses stream timed out waiting for the first SSE chunk after ${FIRST_CHUNK_TIMEOUT_MS ?? 0}ms`
 
         const readResult = await this.readStreamChunkWithTimeout(
           reader,

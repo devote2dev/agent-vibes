@@ -30,12 +30,6 @@ import {
   ShellStream,
   type WriteResult,
 } from "../../gen/agent/v1_pb"
-import {
-  AnthropicApiService,
-  DEFAULT_CLAUDE_API_CONTEXT_LIMIT_TOKENS,
-} from "../../llm/anthropic/anthropic-api.service"
-import { GoogleService } from "../../llm/google/google.service"
-import { CodexService } from "../../llm/openai/codex.service"
 import { OpenaiCompatService } from "../../llm/openai/openai-compat.service"
 import { UpstreamRequestAbortedError } from "../../llm/shared/abort-signal"
 import {
@@ -584,7 +578,7 @@ export class CursorConnectStreamService {
   private readonly backendStreamAbortRegistry = new BackendStreamAbortRegistry()
   private lastHeartbeatLog = 0
   private readonly HEARTBEAT_LOG_INTERVAL = 60000 // Log heartbeat once per minute
-  private readonly KEEPALIVE_INTERVAL = 10000 // 每10秒发送心跳
+  private readonly KEEPALIVE_INTERVAL = 3000 // 每3秒发送心跳，避免 Cursor 判定连接停滞
   // 历史消息截断默认值（当 Cursor 未传预算参数时兜底）
   private readonly DEFAULT_HISTORY_MAX_TOKENS = 166_000
   // Cloud Code 输入 hard cap（从报错与流量观测验证）
@@ -708,9 +702,6 @@ export class CursorConnectStreamService {
   constructor(
     private readonly sessionManager: ChatSessionManager,
     private readonly grpcService: CursorGrpcService,
-    private readonly googleService: GoogleService,
-    private readonly codexService: CodexService,
-    private readonly anthropicApiService: AnthropicApiService,
     private readonly openaiCompatService: OpenaiCompatService,
     private readonly modelRouter: ModelRouterService,
     private readonly kvStorageService: KvStorageService,
@@ -1236,55 +1227,10 @@ export class CursorConnectStreamService {
     }
 
     try {
-      if (route.backend === "claude-api") {
-        this.logger.log(
-          `Routing to Claude API backend for model: ${route.model}`
-        )
-        for await (const event of this.anthropicApiService.sendClaudeMessageStream(
-          routedDto,
-          {},
-          options?.abortSignal
-        )) {
-          yield* handleEvent(event)
-        }
-        if (!emittedAny) {
-          for (const b of buffer) yield b
-        }
-        return
-      }
-
-      if (route.backend === "openai-compat") {
-        this.logger.log(
-          `Routing to OpenAI-compat backend for model: ${route.model}`
-        )
-        for await (const event of this.openaiCompatService.sendClaudeMessageStream(
-          routedDto,
-          options?.abortSignal
-        )) {
-          yield* handleEvent(event)
-        }
-        if (!emittedAny) {
-          for (const b of buffer) yield b
-        }
-        return
-      }
-
-      if (route.backend === "codex") {
-        this.logger.log(`Routing to Codex backend for model: ${route.model}`)
-        for await (const event of this.codexService.sendClaudeMessageStream(
-          routedDto,
-          options?.abortSignal
-        )) {
-          yield* handleEvent(event)
-        }
-        if (!emittedAny) {
-          for (const b of buffer) yield b
-        }
-        return
-      }
-
-      this.logger.log(`Routing to Google backend for model: ${route.model}`)
-      for await (const event of this.googleService.sendClaudeMessageStream(
+      this.logger.log(
+        `Routing to OpenAI-compat backend for model: ${route.model}`
+      )
+      for await (const event of this.openaiCompatService.sendClaudeMessageStream(
         routedDto,
         options?.abortSignal
       )) {
@@ -1297,37 +1243,20 @@ export class CursorConnectStreamService {
       if (error instanceof UpstreamRequestAbortedError) {
         throw error
       }
-      const fallback = this.modelRouter.getFallbackRoute(
-        dto.model,
-        route.backend
-      )
-      const canFallback =
-        !emittedAny &&
-        !!fallback &&
-        !attemptedBackends.has(fallback.backend) &&
-        this.modelRouter.shouldFallbackFromBackend(
-          error,
-          route.backend,
-          fallback.backend
-        )
-
-      if (canFallback && fallback) {
-        this.logger.warn(
-          `Backend ${route.backend} failed for ${dto.model}: ${this.summarizeBackendError(
-            error
-          )}; falling back to ${fallback.backend}`
-        )
-        yield* this.executeBackendStreamWithFallback(
-          dto,
-          fallback,
-          attemptedBackends,
-          options
-        )
-        return
-      }
-
       throw error
     }
+  }
+
+  private emitKeepaliveUpdates(includeTokenDelta: boolean): Buffer[] {
+    const updates: Buffer[] = [this.grpcService.createServerHeartbeatResponse()]
+
+    // Some Cursor builds appear to treat token deltas as stronger evidence that
+    // the agent turn is still making progress than heartbeat-only updates.
+    if (includeTokenDelta) {
+      updates.push(this.grpcService.createTokenDeltaResponse(0, 0))
+    }
+
+    return updates
   }
 
   /**
@@ -1424,17 +1353,8 @@ export class CursorConnectStreamService {
       }) => CreateMessageDto["messages"]
     }
   ): CreateMessageDto {
-    const useGoogleContextMessages = this.isCloudCodeBackend(route.backend)
-    const contextMessages =
-      useGoogleContextMessages && options.conversationId
-        ? this.buildGoogleContextMessages(
-            options.promptContext,
-            options.conversationId
-          )
-        : []
-    const systemPrompt = useGoogleContextMessages
-      ? this.buildGoogleSystemPrompt(options.promptContext)
-      : this.buildSystemPrompt(options.promptContext)
+    const contextMessages: CreateMessageDto["messages"] = []
+    const systemPrompt = this.buildSystemPrompt(options.promptContext)
     const effectiveSystemPrompt = options.additionalSystemPrompt
       ? [systemPrompt, options.additionalSystemPrompt]
           .filter((part) => typeof part === "string" && part.trim().length > 0)
@@ -1496,13 +1416,6 @@ export class CursorConnectStreamService {
       applyThinkingIntentToDto(dto, thinkingIntent)
     }
 
-    const requestedServiceTier = this.resolveRequestedCodexServiceTier(
-      options.session?.requestedModelParameters
-    )
-    if (route.backend === "codex" && requestedServiceTier) {
-      dto.service_tier = requestedServiceTier
-    }
-
     this.logger.debug(
       `Prompt assembly for ${route.backend}: protectedContextMessages=${contextMessages.length}, ` +
         `historyMessages=${historyMessages.length}, historyTokens=${historyTokens}, totalMessageTokens=${totalMessageTokens}`
@@ -1525,19 +1438,9 @@ export class CursorConnectStreamService {
     backend: BackendType,
     model?: string
   ): number | undefined {
-    if (backend === "google" || backend === "google-claude") {
-      return this.CLOUD_CODE_CONTEXT_LIMIT_TOKENS
-    }
-    if (backend === "claude-api" && model) {
-      return (
-        this.anthropicApiService.getConfiguredMaxContextTokens(model) ??
-        DEFAULT_CLAUDE_API_CONTEXT_LIMIT_TOKENS
-      )
-    }
-    if (backend === "openai-compat") {
-      return this.openaiCompatService.getConfiguredMaxContextTokens(model)
-    }
-    return undefined
+    return backend === "openai-compat"
+      ? this.openaiCompatService.getConfiguredMaxContextTokens(model)
+      : undefined
   }
 
   private resolveCheckpointMaxTokens(session: ChatSession): number {
@@ -1571,14 +1474,6 @@ export class CursorConnectStreamService {
     const requested =
       this.normalizePositiveInteger(parsed?.requestedMaxOutputTokens) ||
       this.normalizePositiveInteger(session?.requestedMaxOutputTokens)
-
-    if (backend === "google" || backend === "google-claude") {
-      const resolved = Math.min(
-        requested || this.CLOUD_CODE_MAX_OUTPUT_TOKENS,
-        this.CLOUD_CODE_MAX_OUTPUT_TOKENS
-      )
-      return Math.max(resolved, this.MIN_MAX_OUTPUT_TOKENS)
-    }
 
     if (requested) {
       return Math.max(requested, this.MIN_MAX_OUTPUT_TOKENS)
@@ -1617,14 +1512,6 @@ export class CursorConnectStreamService {
       )
       maxTokens = backendContextLimit
     }
-    if (backend === "google" || backend === "google-claude") {
-      if (maxTokens > this.CLOUD_CODE_SOFT_CONTEXT_LIMIT_TOKENS) {
-        this.logger.warn(
-          `Applying Cloud Code safety budget clamp: ${maxTokens} -> ${this.CLOUD_CODE_SOFT_CONTEXT_LIMIT_TOKENS}`
-        )
-        maxTokens = this.CLOUD_CODE_SOFT_CONTEXT_LIMIT_TOKENS
-      }
-    }
 
     const protectedContextTokens = options?.protectedContextTokens || 0
     const protocolSystemPromptTokens = options?.systemPrompt
@@ -1638,14 +1525,8 @@ export class CursorConnectStreamService {
     const toolDefinitionTokens = this.estimateJsonTokens(
       options?.toolDefinitions
     )
-    const backendSystemPromptTokens =
-      backend === "google" || backend === "google-claude"
-        ? this.googleService.getSystemPromptTokenEstimate()
-        : 0
-    const fixedOverheadTokens =
-      backend === "google" || backend === "google-claude"
-        ? this.CLOUD_CODE_EXTRA_OVERHEAD_TOKENS
-        : this.GENERIC_EXTRA_OVERHEAD_TOKENS
+    const backendSystemPromptTokens = 0
+    const fixedOverheadTokens = this.GENERIC_EXTRA_OVERHEAD_TOKENS
 
     const systemPromptTokens =
       protectedContextTokens +
@@ -1751,7 +1632,8 @@ export class CursorConnectStreamService {
   }
 
   private isCloudCodeBackend(backend: BackendType): boolean {
-    return backend === "google" || backend === "google-claude"
+    void backend
+    return false
   }
 
   private hasPendingStreamWork(session: ChatSession | undefined): boolean {
@@ -2868,12 +2750,7 @@ ${raw}
 
     try {
       const retryParsed = this.buildRetryParsedRequestFromSession(activeSession)
-      yield* this.handleChatMessage(
-        conversationId,
-        retryParsed,
-        streamId,
-        true
-      )
+      yield* this.handleChatMessage(conversationId, retryParsed, streamId, true)
       return true
     } catch (retryError) {
       this.logger.error(
@@ -3374,7 +3251,9 @@ ${raw}
     let currentThinkingBlock: ThinkingContentItem | null = null
 
     if (emitInitialHeartbeat) {
-      yield this.grpcService.createHeartbeatResponse()
+      for (const update of this.emitKeepaliveUpdates(emitTokenDeltas)) {
+        yield update
+      }
     }
 
     for await (const item of this.streamWithHeartbeat(stream)) {
@@ -3394,7 +3273,9 @@ ${raw}
       }
 
       if (item.type === "heartbeat") {
-        yield this.grpcService.createHeartbeatResponse()
+        for (const update of this.emitKeepaliveUpdates(emitTokenDeltas)) {
+          yield update
+        }
         continue
       }
 
@@ -7828,7 +7709,6 @@ ${raw}
         conversationId,
         query
       )
-      const domain = this.pickFirstString(input, ["domain"]) || ""
       if (!normalizedQuery) {
         return {
           content: "[web_search error] Missing required query parameter",
@@ -7839,50 +7719,10 @@ ${raw}
         }
       }
 
-      try {
-        const effectiveQuery = domain
-          ? `${normalizedQuery} site:${domain}`
-          : normalizedQuery
-        const searchResult =
-          await this.googleService.executeWebSearch(effectiveQuery)
-        const maxChars = 18_000
-        const summary =
-          searchResult.text.length > maxChars
-            ? `${searchResult.text.slice(0, maxChars)}\n\n...[truncated]`
-            : searchResult.text
-        const domainLine = domain ? `\nDomain preference: ${domain}` : ""
-        const queryLine =
-          normalizedQuery === query
-            ? `Search query: ${query}`
-            : `Search query: ${query}\nNormalized query: ${normalizedQuery}`
-
-        // Prefer structured references from Cloud Code grounding metadata;
-        // fall back to regex extraction from the text body.
-        const structuredRefs =
-          searchResult.references.length > 0
-            ? searchResult.references.map((ref) => ({
-                title: ref.title || ref.url,
-                url: ref.url,
-                chunk: ref.chunk || "",
-              }))
-            : this.extractStructuredWebSearchReferences(summary, 20)
-
-        return {
-          content: `${queryLine}${domainLine}\n\n${summary}`,
-          state: { status: "success" },
-          projection: {
-            webSearchResult: {
-              query: normalizedQuery,
-              references: structuredRefs,
-            },
-          },
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        return {
-          content: `[web_search error] ${message}`,
-          state: { status: "error", message },
-        }
+      return {
+        content:
+          "[web_search error] Web search is disabled in the GPT-only build",
+        state: { status: "error", message: "web search disabled" },
       }
     }
 
@@ -8091,7 +7931,7 @@ ${raw}
     return references
   }
 
-  private async executeInlineExaSearch(
+  private executeInlineExaSearch(
     conversationId: string,
     input: Record<string, unknown>
   ): Promise<{
@@ -8111,34 +7951,9 @@ ${raw}
       }
     }
 
-    try {
-      const searchResult = await this.googleService.executeWebSearch(query)
-      const maxChars = 18_000
-      const summary =
-        searchResult.text.length > maxChars
-          ? `${searchResult.text.slice(0, maxChars)}\n\n...[truncated]`
-          : searchResult.text
-      const references =
-        searchResult.references.length > 0
-          ? searchResult.references.map((ref) => ({
-              title: ref.title || ref.url,
-              url: ref.url,
-              text: ref.chunk || "",
-              publishedDate: "",
-            }))
-          : this.extractReferencesFromText(summary, query)
-      input.query = query
-      input.references = references
-      return {
-        content: `Exa query: ${query}\n\n${summary}`,
-        state: { status: "success" },
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      return {
-        content: `[exa_search error] ${message}`,
-        state: { status: "error", message },
-      }
+    return {
+      content: "[exa_search error] Search is disabled in the GPT-only build",
+      state: { status: "error", message: "search disabled" },
     }
   }
 
@@ -8756,7 +8571,7 @@ ${raw}
           content: `You are a sub-agent. Complete the following task:\n\n${description}`,
         },
       ],
-      model: session.model || "gemini-2.5-flash",
+      model: session.model || "gpt-5.4",
       tools: [],
       accumulatedText: "",
       pendingToolCallIds: new Set(),
@@ -16759,61 +16574,6 @@ ${raw}
       const normalized = this.normalizeRequestedReasoningEffort(rawValue)
       if (normalized) {
         return normalized
-      }
-    }
-
-    return undefined
-  }
-
-  private resolveRequestedCodexServiceTier(
-    requestedModelParameters?: Record<string, string>
-  ): string | undefined {
-    if (!requestedModelParameters) {
-      return undefined
-    }
-
-    const normalizeValue = (rawValue?: string): string | undefined => {
-      if (!rawValue) {
-        return undefined
-      }
-
-      const normalized = rawValue
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "_")
-
-      switch (normalized) {
-        case "priority":
-        case "fast":
-        case "true":
-        case "on":
-        case "enabled":
-        case "1":
-          return "priority"
-        default:
-          return undefined
-      }
-    }
-
-    const exactIds = ["service_tier", "fast_mode", "fast"]
-    for (const id of exactIds) {
-      const resolved = normalizeValue(requestedModelParameters[id])
-      if (resolved) {
-        return resolved
-      }
-    }
-
-    for (const [id, rawValue] of Object.entries(requestedModelParameters)) {
-      if (
-        !id.includes("fast") &&
-        !id.includes("tier") &&
-        !id.includes("speed")
-      ) {
-        continue
-      }
-      const resolved = normalizeValue(rawValue)
-      if (resolved) {
-        return resolved
       }
     }
 

@@ -1,10 +1,8 @@
 import * as path from "path"
 import * as vscode from "vscode"
 import { CMD } from "../constants"
-import { AccountSyncService } from "../services/account-sync"
 import {
   importCodexCpaJsonDirectory,
-  syncClaudeAccount,
   syncCodexAccount,
 } from "../services/backend-account-sync"
 import { BridgeManager } from "../services/bridge-manager"
@@ -16,78 +14,6 @@ import { NetworkManager } from "../services/network-manager"
 import { logger } from "../utils/logger"
 import { executePrivileged } from "../utils/terminal"
 import { DashboardPanel } from "../views/dashboard-panel"
-
-function pickFirstNonEmptyString(...values: unknown[]): string | undefined {
-  for (const value of values) {
-    if (typeof value !== "string") continue
-    const trimmed = value.trim()
-    if (trimmed.length > 0) {
-      return trimmed
-    }
-  }
-  return undefined
-}
-
-function findMatchingAntigravityAccount(
-  existing: Record<string, unknown>[],
-  incoming: Record<string, unknown>
-): Record<string, unknown> | undefined {
-  const email = pickFirstNonEmptyString(incoming.email)?.toLowerCase()
-  const refreshToken = pickFirstNonEmptyString(incoming.refreshToken)
-  const accessToken = pickFirstNonEmptyString(incoming.accessToken)
-
-  return existing.find((candidate) => {
-    const candidateEmail = pickFirstNonEmptyString(
-      candidate.email
-    )?.toLowerCase()
-    const candidateRefreshToken = pickFirstNonEmptyString(
-      candidate.refreshToken
-    )
-    const candidateAccessToken = pickFirstNonEmptyString(candidate.accessToken)
-    return (
-      (email && candidateEmail === email) ||
-      (refreshToken && candidateRefreshToken === refreshToken) ||
-      (accessToken && candidateAccessToken === accessToken)
-    )
-  })
-}
-
-function mergeAntigravityAccountWithExisting(
-  incoming: Record<string, unknown>,
-  existing: Record<string, unknown> | undefined
-): Record<string, unknown> {
-  return {
-    ...existing,
-    ...incoming,
-    ...(pickFirstNonEmptyString(incoming.projectId, existing?.projectId)
-      ? {
-          projectId: pickFirstNonEmptyString(
-            incoming.projectId,
-            existing?.projectId
-          ),
-        }
-      : {}),
-    ...(pickFirstNonEmptyString(
-      incoming.cloudCodeUrlOverride,
-      existing?.cloudCodeUrlOverride
-    )
-      ? {
-          cloudCodeUrlOverride: pickFirstNonEmptyString(
-            incoming.cloudCodeUrlOverride,
-            existing?.cloudCodeUrlOverride
-          ),
-        }
-      : {}),
-    ...(pickFirstNonEmptyString(incoming.proxyUrl, existing?.proxyUrl)
-      ? {
-          proxyUrl: pickFirstNonEmptyString(
-            incoming.proxyUrl,
-            existing?.proxyUrl
-          ),
-        }
-      : {}),
-  }
-}
 
 async function openJsonFile(filePath: string): Promise<void> {
   const fs = await import("fs")
@@ -183,153 +109,6 @@ export function registerCommands(
   // ── Credential sync ───────────────────────────────────────────────
 
   context.subscriptions.push(
-    vscode.commands.registerCommand(CMD.SYNC_ANTIGRAVITY_IDE, async () => {
-      const sync = new AccountSyncService(logger)
-      try {
-        if (!bridge.isRunning) {
-          await bridge.start()
-        }
-
-        const result = await sync.syncToBridge(config)
-        void vscode.window.showInformationMessage(
-          `Synced Antigravity IDE credentials for ${result.email}`
-        )
-      } catch (err) {
-        logger.error("Failed to sync Antigravity IDE credentials", err)
-        vscode.window.showErrorMessage(
-          `Credential sync failed: ${err instanceof Error ? err.message : String(err)}`
-        )
-      }
-    })
-  )
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand(CMD.SYNC_ANTIGRAVITY_TOOLS, async () => {
-      try {
-        const fs = await import("fs")
-        const path = await import("path")
-        const os = await import("os")
-
-        const toolsDir = path.join(os.homedir(), ".antigravity_tools")
-        const indexPath = path.join(toolsDir, "accounts.json")
-        const accountsDir = path.join(toolsDir, "accounts")
-
-        if (!fs.existsSync(indexPath)) {
-          vscode.window.showErrorMessage(
-            `Antigravity Tools not found (~/.antigravity_tools/accounts.json missing)`
-          )
-          return
-        }
-
-        const index = JSON.parse(fs.readFileSync(indexPath, "utf-8")) as {
-          accounts?: Array<{ id?: string }>
-        }
-        if (!Array.isArray(index.accounts) || index.accounts.length === 0) {
-          vscode.window.showWarningMessage("No accounts in Antigravity Tools")
-          return
-        }
-
-        const loaded: Record<string, unknown>[] = []
-
-        for (const entry of index.accounts) {
-          const accountPath = path.join(accountsDir, `${entry.id}.json`)
-          if (!fs.existsSync(accountPath)) continue
-
-          try {
-            const file = JSON.parse(fs.readFileSync(accountPath, "utf-8")) as {
-              email?: string
-              token?: {
-                access_token?: string
-                refresh_token?: string
-                expiry_timestamp?: number
-                project_id?: string
-              }
-            }
-            const token = file.token
-            if (!token?.access_token || !token?.refresh_token) continue
-
-            loaded.push({
-              email: file.email,
-              accessToken: token.access_token,
-              refreshToken: token.refresh_token,
-              expiresAt: token.expiry_timestamp
-                ? new Date(token.expiry_timestamp * 1000).toISOString()
-                : undefined,
-              quotaProjectId: token.project_id,
-            })
-          } catch {
-            // skip malformed account file
-          }
-        }
-
-        if (loaded.length === 0) {
-          vscode.window.showWarningMessage(
-            "No valid accounts found in Antigravity Tools"
-          )
-          return
-        }
-
-        // Write to ~/.agent-vibes/data/antigravity-accounts.json
-        // Upsert imported accounts while preserving unmatched existing ones
-        const destPath = config.antigravityAccountsPath
-        const existing = config.readAccounts(destPath)
-        const matchedIndices = new Set<number>()
-        const merged = loaded.map((account) => {
-          const matchIdx = existing.findIndex(
-            (e) => e === findMatchingAntigravityAccount(existing, account)
-          )
-          if (matchIdx >= 0) matchedIndices.add(matchIdx)
-          return mergeAntigravityAccountWithExisting(
-            account,
-            matchIdx >= 0 ? existing[matchIdx] : undefined
-          )
-        })
-        // Append existing accounts that were not matched by any import
-        for (let i = 0; i < existing.length; i++) {
-          if (!matchedIndices.has(i)) {
-            const unmatched = existing[i]
-            if (unmatched) {
-              merged.push(unmatched)
-            }
-          }
-        }
-        fs.mkdirSync(path.dirname(destPath), { recursive: true })
-        fs.writeFileSync(
-          destPath,
-          JSON.stringify({ accounts: merged }, null, 2)
-        )
-
-        logger.info(`Synced ${loaded.length} account(s) from Antigravity Tools`)
-        vscode.window.showInformationMessage(
-          `Synced ${loaded.length} account(s) from Antigravity Tools`
-        )
-      } catch (err) {
-        logger.error("Failed to sync Antigravity Tools", err)
-        vscode.window.showErrorMessage(
-          `Sync failed: ${err instanceof Error ? err.message : String(err)}`
-        )
-      }
-    })
-  )
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand(CMD.SYNC_CLAUDE, () => {
-      try {
-        const result = syncClaudeAccount(config)
-        logger.info(result.summary)
-        vscode.window.showInformationMessage(
-          `${result.summary} → ${path.basename(result.destinationPath)}`
-        )
-      } catch (err) {
-        logger.error("Failed to sync Claude credentials", err)
-        vscode.window.showErrorMessage(
-          `Claude sync failed: ${err instanceof Error ? err.message : String(err)}`
-        )
-      }
-    })
-  )
-
-  context.subscriptions.push(
     vscode.commands.registerCommand(CMD.SYNC_CODEX, () => {
       try {
         const result = syncCodexAccount(config)
@@ -399,19 +178,6 @@ export function registerCommands(
         }
       }
     )
-  )
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand(CMD.OPEN_CLAUDE_API_ACCOUNTS, async () => {
-      try {
-        await openJsonFile(config.claudeApiAccountsPath)
-      } catch (err) {
-        logger.error("Failed to open Claude API accounts file", err)
-        vscode.window.showErrorMessage(
-          `Open Claude API accounts file failed: ${err instanceof Error ? err.message : String(err)}`
-        )
-      }
-    })
   )
 
   // ── SSL certificates ──────────────────────────────────────────────

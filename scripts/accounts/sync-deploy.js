@@ -178,7 +178,6 @@ if (uploadedCount === 0) {
   console.log("⚠️  No credentials were uploaded.")
   console.log("   Run sync commands first:")
   console.log("     npm run antigravity:sync -- --tools")
-  console.log("     npm run claude:sync")
   console.log("     npm run codex:sync")
   process.exit(1)
 }

@@ -121,14 +121,6 @@ export class BridgeManager extends EventEmitter {
         env.THINKING_BUDGET_AUTO = "true"
       }
 
-      if (!this.config.antigravitySystemPrompt) {
-        env.ANTIGRAVITY_SYSTEM_PROMPT = "false"
-      }
-
-      if (!this.config.antigravityOfficialTools) {
-        env.ANTIGRAVITY_OFFICIAL_TOOLS = "false"
-      }
-
       this.rotateLogFile()
 
       // Spawn detached — Bridge survives Cursor restarts

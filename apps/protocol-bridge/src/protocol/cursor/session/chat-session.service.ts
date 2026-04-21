@@ -1129,8 +1129,7 @@ export class ChatSessionManager implements OnModuleInit, OnModuleDestroy {
         hasMutatingToolCall: session.topLevelAgentTurnState.hasMutatingToolCall,
         forcedSynthesisAttempted:
           session.topLevelAgentTurnState.forcedSynthesisAttempted,
-        automaticRetryCount:
-          session.topLevelAgentTurnState.automaticRetryCount,
+        automaticRetryCount: session.topLevelAgentTurnState.automaticRetryCount,
         lastReadOnlyContinuationHistoryTokens:
           session.topLevelAgentTurnState.lastReadOnlyContinuationHistoryTokens,
         stalledReadOnlyContinuationCount:
@@ -1991,7 +1990,7 @@ export class ChatSessionManager implements OnModuleInit, OnModuleDestroy {
       // Deserialized sessions may have legitimate interrupted tool calls that
       // should be handled by repairInterruptedToolProtocol() with proper
       // restart recovery context, not by generic synthetic tool_result injection.
-      model: persisted.model || "claude-sonnet-4.5",
+      model: persisted.model || "gpt-5.4",
       thinkingLevel:
         typeof persisted.thinkingLevel === "number"
           ? persisted.thinkingLevel
@@ -2201,7 +2200,7 @@ export class ChatSessionManager implements OnModuleInit, OnModuleDestroy {
       lastEmittedContextSummaryCompactionId: undefined,
       lastEmittedContextSummaryCompactionEpoch: undefined,
       pendingContextSummaryUiUpdate: undefined,
-      model: initialRequest?.model || "claude-sonnet-4.5",
+      model: initialRequest?.model || "gpt-5.4",
       thinkingLevel: initialRequest?.thinkingLevel || 0,
       isAgentic: initialRequest?.isAgentic || false,
       supportedTools: initialRequest?.supportedTools || [],

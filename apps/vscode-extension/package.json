@@ -2,7 +2,7 @@
   "name": "agent-vibes",
   "displayName": "Agent Vibes",
   "publisher": "funny-vibes",
-  "description": "Unified AI Agent Gateway — Route Antigravity, Claude, and GPT backends through Cursor IDE and Claude Code CLI with protocol-native translation.",
+  "description": "Cursor local proxy for OpenAI-compatible GPT backends with protocol-native translation.",
   "version": "0.1.16",
   "agentVibes": {
     "cursorVersion": "3.1.14"
@@ -27,12 +27,9 @@
     "agent",
     "cursor",
     "codex",
-    "claude",
     "chatgpt",
-    "antigravity",
     "vibe-coding",
     "vibecoding",
-    "gemini",
     "llm"
   ],
   "galleryBanner": {
@@ -84,21 +81,6 @@
         "category": "Agent Vibes"
       },
       {
-        "command": "agentVibes.syncAntigravityIDE",
-        "title": "Sync Antigravity IDE Credentials",
-        "category": "Agent Vibes"
-      },
-      {
-        "command": "agentVibes.syncAntigravityTools",
-        "title": "Sync Antigravity Tool Credentials",
-        "category": "Agent Vibes"
-      },
-      {
-        "command": "agentVibes.syncClaude",
-        "title": "Sync Claude Credentials",
-        "category": "Agent Vibes"
-      },
-      {
         "command": "agentVibes.syncCodex",
         "title": "Sync Codex Credentials",
         "category": "Agent Vibes"
@@ -111,11 +93,6 @@
       {
         "command": "agentVibes.openOpenAICompatAccounts",
         "title": "Open OpenAI-Compatible Accounts JSON",
-        "category": "Agent Vibes"
-      },
-      {
-        "command": "agentVibes.openClaudeApiAccounts",
-        "title": "Open Claude API Accounts JSON",
         "category": "Agent Vibes"
       },
       {
@@ -214,27 +191,12 @@
         "agentVibes.thinkingBudgetAuto": {
           "type": "boolean",
           "default": true,
-          "description": "Auto-estimate Cloud Code Claude thinking budget based on task complexity"
-        },
-        "agentVibes.antigravitySystemPrompt": {
-          "type": "boolean",
-          "default": true,
-          "description": "System prompt mode for Google backend: on = Antigravity (Google), off = Cursor (requires restart)"
-        },
-        "agentVibes.antigravityOfficialTools": {
-          "type": "boolean",
-          "default": true,
-          "description": "Use official Antigravity tool declarations for Cloud Code Claude instead of passthrough Cursor tools (requires restart)"
+          "description": "Auto-estimate GPT reasoning budget based on task complexity"
         },
         "agentVibes.dataDir": {
           "type": "string",
           "default": "",
           "description": "Custom data directory path (default: ~/.agent-vibes)"
-        },
-        "agentVibes.antigravityAccountsPath": {
-          "type": "string",
-          "default": "",
-          "description": "Optional absolute path for antigravity-accounts.json. If empty, uses <dataDir>/data/antigravity-accounts.json"
         },
         "agentVibes.codexAccountsPath": {
           "type": "string",
@@ -245,11 +207,6 @@
           "type": "string",
           "default": "",
           "description": "Optional absolute path for openai-compat-accounts.json. If empty, uses <dataDir>/data/openai-compat-accounts.json"
-        },
-        "agentVibes.claudeApiAccountsPath": {
-          "type": "string",
-          "default": "",
-          "description": "Optional absolute path for claude-api-accounts.json. If empty, uses <dataDir>/data/claude-api-accounts.json"
         }
       }
     }

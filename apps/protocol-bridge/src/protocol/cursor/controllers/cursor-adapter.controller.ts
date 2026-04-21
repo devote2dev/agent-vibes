@@ -3,13 +3,9 @@ import { Controller, Logger, Post, Req, Res } from "@nestjs/common"
 import type { CreateMessageDto } from "../../anthropic/dto/create-message.dto"
 import { MessagesService } from "../../anthropic/messages.service"
 import { FastifyReply, FastifyRequest } from "fastify"
-import { AnthropicApiService } from "../../../llm/anthropic/anthropic-api.service"
-import { CodexService } from "../../../llm/openai/codex.service"
-import { GoogleModelCacheService } from "../../../llm/google/google-model-cache.service"
-import { ModelRouterService } from "../../../llm/shared/model-router.service"
 import { OpenaiCompatService } from "../../../llm/openai/openai-compat.service"
 import {
-  canPublicClaudeModelUseGoogle,
+  detectModelFamily,
   getCursorDisplayModels,
   resolveCloudCodeModel,
 } from "../../../llm/shared/model-registry"
@@ -57,73 +53,34 @@ export class CursorAdapterController {
   private readonly logger = new Logger(CursorAdapterController.name)
 
   /** BugBot fallback model chain (after the primary model fails) */
-  private static readonly BUGBOT_FALLBACK_MODELS = [
-    "claude-4.6-opus-thinking",
-    "gemini-3.1-pro-high",
-  ]
+  private static readonly BUGBOT_FALLBACK_MODELS = ["gpt-5", "gpt-4.1-mini"]
 
   constructor(
     private readonly connectStreamService: CursorConnectStreamService,
-    private readonly googleModelCache: GoogleModelCacheService,
-    private readonly anthropicApiService: AnthropicApiService,
-    private readonly codexService: CodexService,
-    private readonly modelRouter: ModelRouterService,
     private readonly openaiCompatService: OpenaiCompatService,
     private readonly messagesService: MessagesService,
     private readonly kvStorageService: KvStorageService
   ) {}
 
   private isGptBackendAvailable(): boolean {
-    return (
-      this.openaiCompatService.isAvailable() || this.codexService.isAvailable()
-    )
-  }
-
-  private getCursorGptModelTier(): string | null {
-    // Cursor account display can be independent, but model discovery should
-    // still follow the real Codex backend entitlement when we know it.
-    if (this.openaiCompatService.isAvailable()) {
-      return null
-    }
-
-    return this.codexService.getModelTier()
+    return this.openaiCompatService.isAvailable()
   }
 
   private isCursorModelCurrentlyRoutable(modelId: string): boolean {
+    if (!this.openaiCompatService.isAvailable()) {
+      return false
+    }
+
     const resolved = resolveCloudCodeModel(modelId)
-    if (!resolved) {
-      return this.anthropicApiService.supportsModel(modelId)
-    }
-
-    if (resolved.family === "gpt") {
-      if (this.openaiCompatService.isAvailable()) {
-        return true
-      }
-
-      return this.codexService.supportsModel(modelId)
-    }
-
-    if (resolved.family === "gemini") {
-      return (
-        this.modelRouter.isGoogleAvailable &&
-        this.googleModelCache.isValidModel(resolved.cloudCodeId)
-      )
-    }
-
-    return (
-      this.anthropicApiService.supportsModel(modelId) ||
-      (this.modelRouter.isGoogleAvailable &&
-        canPublicClaudeModelUseGoogle(modelId) &&
-        this.googleModelCache.isValidModel(resolved.cloudCodeId))
-    )
+    return resolved
+      ? resolved.family === "gpt"
+      : detectModelFamily(modelId) === "gpt"
   }
 
   private buildCursorModels(customModelIds?: string[]) {
     return appendRequestedCursorModels(
       getCursorDisplayModels({
         includeCodex: this.isGptBackendAvailable(),
-        codexModelTier: this.getCursorGptModelTier(),
-        extraModels: this.anthropicApiService.getCursorDisplayModels(),
       }),
       customModelIds
     ).filter((model) => this.isCursorModelCurrentlyRoutable(model.name))
@@ -156,9 +113,7 @@ export class CursorAdapterController {
   }
 
   private isDiffReviewBackendAvailable(): boolean {
-    return (
-      this.openaiCompatService.isAvailable() || this.codexService.isAvailable()
-    )
+    return this.openaiCompatService.isAvailable()
   }
 
   private buildDiffReviewRequest(
@@ -661,7 +616,7 @@ export class CursorAdapterController {
       contextText
     )
 
-    // Fallback chain: Primary -> Claude -> Gemini
+    // Fallback chain: primary -> GPT-compatible fallbacks
     const fallbackModels = [
       primaryModel,
       ...CursorAdapterController.BUGBOT_FALLBACK_MODELS,

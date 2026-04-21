@@ -14,7 +14,7 @@ English | [中文](README_zh.md)
 </p>
 
 <p align="center">
-  <strong>Unified Agent Gateway</strong> — Use <strong>Antigravity</strong> and <strong>Codex</strong> AI backends with <strong>Claude Code CLI</strong> and <strong>Cursor IDE</strong>.
+  <strong>Unified Agent Gateway</strong> — Use <strong>Antigravity</strong> and <strong>Codex</strong> AI backends with <strong>Cursor IDE</strong>.
 </p>
 
 > [!WARNING]
@@ -32,16 +32,15 @@ It not only translates protocols between clients and backends,
 but also implements Cursor's native ConnectRPC/gRPC agent channel with the full streaming tool loop,
 while routing requests across Antigravity, Claude-compatible, Codex, and OpenAI-compatible backends.
 
-**Clients** (front-end):
+**Client** (front-end):
 
-- **Claude Code CLI** — Anthropic Messages API
 - **Cursor IDE** — Protocol-compatible ConnectRPC/gRPC implementation
 
 **Backends** (back-end):
 
 - **Antigravity IDE** — Google Cloud Code API with protocol-compliant requests
 - **Codex CLI** — OpenAI-compatible API for GPT and Codex models
-- **Claude-Compatible API** — Anthropic-compatible `/v1/messages` with third-party keys
+- **Claude-Compatible API** — Anthropic-compatible backend with third-party keys
 
 > **Disclaimer:** This project is for educational and research purposes only.
 >
@@ -53,9 +52,9 @@ while routing requests across Antigravity, Claude-compatible, Codex, and OpenAI-
 + - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - +
 │                          Clients                            │
 │                                                             │
-│  Claude Code CLI                Cursor IDE                  │
-│  POST /v1/messages              POST /agent.v1.*            │
-│  (Anthropic SSE)                (ConnectRPC/gRPC)           │
+│                         Cursor IDE                          │
+│                    POST /agent.v1.*                        │
+│                   (ConnectRPC/gRPC)                        │
 + - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - +
                               │
                               ▼
@@ -73,7 +72,7 @@ while routing requests across Antigravity, Claude-compatible, Codex, and OpenAI-
 
 | Area                             | Capabilities                                                                                                                                                                                                                     |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Protocols and clients            | Native support for Claude Code CLI and Cursor IDE; Claude Code CLI uses Anthropic Messages API (SSE), while Cursor IDE uses a native ConnectRPC/gRPC agent channel implementation.                                               |
+| Protocols and clients            | Native support for Cursor IDE via a native ConnectRPC/gRPC agent channel implementation.                                                                                                                                         |
 | Cursor protocol implementation   | Direct implementation of the Cursor protocol, including the full streaming tool loop and the related tool protocol mapping, not just compatibility endpoints or simple forwarding.                                               |
 | Routing and backends             | Routes requests across Antigravity IDE, Claude-compatible API, Codex CLI, and OpenAI-compatible API; covers Gemini, Claude, and GPT / O-series models with routing decisions based on backend availability and model capability. |
 | Account pools and quotas         | Native worker / process pools, backend account state, cooldowns, model-level cooldowns, Google / Codex quota views, rate-limit views, and multi-account rotation for availability.                                               |
@@ -95,7 +94,7 @@ native client compatibility for Cursor and native upstream fidelity for Antigrav
   and modules so Cloud Code requests stay protocol-compliant,
   with quota-aware worker rotation around that model.
 - **Credits:** this project ports and adapts code from many open-source projects.
-  The Claude Code CLI and Codex CLI integrations are primarily based on
+  Parts of the Claude-compatible and Codex integrations are primarily based on
   CLIProxyAPI, rebuilt in a TypeScript/NestJS architecture. The Cursor native
   protocol layer and Antigravity worker pool are original implementations.
 
@@ -175,6 +174,9 @@ Follow these steps in order:
 For the Cursor client side, a free account is enough. No paid Cursor plan is required.
 
 One-click download + install from [GitHub Releases](https://github.com/funny-vibes/agent-vibes/releases):
+Compatible Cursor version: `3.1.14`.
+Compatible Cursor version: `3.1.14`.
+Compatible Cursor version: `3.1.14`.
 Compatible Cursor version: `3.1.14`.
 
 #### macOS Apple Silicon
@@ -260,12 +262,6 @@ agent-vibes sync --ide       # from Antigravity IDE
 agent-vibes sync --tools     # from Antigravity Manager
 ```
 
-Claude Code third-party config:
-
-```bash
-agent-vibes sync --claude
-```
-
 Codex:
 
 ```bash
@@ -286,7 +282,6 @@ The extension keeps a small set of installation / configuration commands in the 
 | 3    | Dashboard → Accounts                              | _primary path_                        | Configure accounts in the Accounts tab, including add/edit flows, OAuth, and token import. |
 | 3    | Agent Vibes: Sync Antigravity IDE Credentials     | `agentVibes.syncAntigravityIDE`       | Import credentials from Antigravity IDE.                                                   |
 | 3    | Agent Vibes: Sync Antigravity Tool Credentials    | `agentVibes.syncAntigravityTools`     | Import credentials from Antigravity Manager / tools.                                       |
-| 3    | Agent Vibes: Sync Claude Credentials              | `agentVibes.syncClaude`               | Sync Claude-compatible credentials into Agent Vibes.                                       |
 | 3    | Agent Vibes: Sync Codex Credentials               | `agentVibes.syncCodex`                | Sync Codex credentials into Agent Vibes.                                                   |
 | 3    | Agent Vibes: Open OpenAI-Compatible Accounts JSON | `agentVibes.openOpenAICompatAccounts` | Open `openai-compat-accounts.json` for manual configuration.                               |
 | 3    | Agent Vibes: Open Claude API Accounts JSON        | `agentVibes.openClaudeApiAccounts`    | Open `claude-api-accounts.json` for manual configuration.                                  |
@@ -316,20 +311,11 @@ The extension keeps a small set of installation / configuration commands in the 
 - To confirm runtime status, open the Dashboard and check Overview, Accounts, Logs, and Diagnostics.
 - Send a real request in Cursor to verify that account setup, routing, and tool calls are working.
 
-#### Claude Code CLI (optional)
+#### Claude-compatible backends
 
-If you also want to connect Claude Code CLI to the same local proxy, use:
-
-```bash
-agent-vibes                  # start proxy
-```
-
-In another terminal:
-
-```bash
-export ANTHROPIC_BASE_URL=https://localhost:8000
-claude
-```
+Claude-compatible API accounts remain available for Cursor model routing.
+Configure them from Dashboard -> Accounts or by editing
+`claude-api-accounts.json` directly.
 
 > **Tip:** Add `export ANTHROPIC_BASE_URL=https://localhost:8000` to your shell profile to make it persistent.
 
@@ -350,7 +336,7 @@ Behavior:
 
 - Credentials are synced into `~/.agent-vibes/data/antigravity-accounts.json`.
 - Supports multi-account rotation.
-- **Claude model routing:** When Claude Code CLI routes through the Google backend,
+- **Claude model routing:** When Cursor routes Claude-family requests through the Google backend,
   only **Opus** models use the Claude-through-Google (Cloud Code) path.
   Non-Opus Claude models (Sonnet, Haiku, etc.) are automatically redirected to
   **Gemini 3.1 Pro High**, preserving Claude quota for complex agentic tasks.
@@ -419,10 +405,7 @@ Use for third-party Claude-compatible APIs.
 
 Configuration:
 
-- `agent-vibes sync --claude` reads `~/.claude/settings.json` and writes or updates a managed `claude-code-sync` entry in `~/.agent-vibes/data/claude-api-accounts.json`.
-  The managed entry mirrors the current source settings; if the source no longer declares explicit model IDs, stale managed `models` are removed so
-  dynamic discovery can take effect.
-- Or edit `~/.agent-vibes/data/claude-api-accounts.json` manually:
+- Edit `~/.agent-vibes/data/claude-api-accounts.json` manually:
 
 ```json
 {
@@ -495,12 +478,9 @@ agent-vibes/
 │       │   │   │   ├── cursor-connect-stream.service.ts
 │       │   │   │   ├── cursor-grpc.service.ts
 │       │   │   │   └── ...                    #   (auth, knowledge base, model protocol, etc.)
-│       │   │   └── anthropic/                 #   AnthropicModule — Claude Code CLI
-│       │   │       ├── anthropic.module.ts
-│       │   │       ├── tokenizer.service.ts   #   Local /count_tokens fallback
-│       │   │       ├── messages.controller.ts #   POST /v1/messages
+│       │   │   └── anthropic/                 #   Shared Cursor message routing DTOs/services
 │       │   │       ├── messages.service.ts
-│       │   │       └── dto/                   #   Request DTOs
+│       │   │       └── dto/                   #   Shared request DTOs
 │       │   │
 │       │   ├── context/                       # ← Conversation context
 │       │   │   ├── context.module.ts          #   ContextModule
@@ -534,15 +514,12 @@ agent-vibes/
 
 ## API Endpoints
 
-| Path                         | Method | Protocol                     | Description             |
-| ---------------------------- | ------ | ---------------------------- | ----------------------- |
-| `/v1/messages`               | POST   | Anthropic Messages API (SSE) | Claude Code CLI         |
-| `/v1/messages/count_tokens`  | POST   | Anthropic Messages API       | Count request tokens    |
-| `/agent.v1.AgentService/Run` | POST   | ConnectRPC (HTTP/2 BiDi)     | Cursor IDE (Agent mode) |
-| `/v1/models`                 | GET    | REST JSON                    | Anthropic model list    |
-| `/v1/anthropic/models`       | GET    | REST JSON                    | List available models   |
-| `/health`                    | GET    | REST JSON                    | Health check            |
-| `/docs`                      | GET    | Swagger UI                   | API documentation       |
+| Path                         | Method | Protocol                 | Description             |
+| ---------------------------- | ------ | ------------------------ | ----------------------- |
+| `/agent.v1.AgentService/Run` | POST   | ConnectRPC (HTTP/2 BiDi) | Cursor IDE (Agent mode) |
+| `/v1/models`                 | GET    | REST JSON                | Anthropic model list    |
+| `/health`                    | GET    | REST JSON                | Health check            |
+| `/docs`                      | GET    | Swagger UI               | API documentation       |
 
 ## Tech Stack
 

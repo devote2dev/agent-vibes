@@ -771,9 +771,8 @@
         info: a => a.baseUrl || '',
       },
       'claude-api': {
-        label: 'Claude Code CLI', barCls: 'ch-bar-cl', beCls: 'be-cl', color: '#f87171',
+        label: 'Claude-Compatible API', barCls: 'ch-bar-cl', beCls: 'be-cl', color: '#f87171',
         mode: 'form',
-        sync: [{ label: 'Sync Claude', cmd: 'agentVibes.syncClaude' }],
         fields: [
           { key: 'label', label: 'Label', type: 'text' },
           { key: 'baseUrl', label: 'Base URL', type: 'text', ph: 'https://api.anthropic.com' },
@@ -2820,7 +2819,7 @@
         codex: { label: 'Codex CLI', cls: 'be-cx' },
         google: { label: 'Antigravity IDE', cls: 'be-ag' },
         'openai-compat': { label: 'OpenAI-Compatible', cls: 'be-oai' },
-        'claude-api': { label: 'Claude Code CLI', cls: 'be-cl' },
+      'claude-api': { label: 'Claude-Compatible API', cls: 'be-cl' },
       };
 
       function routeLabel(backend, transport) {
